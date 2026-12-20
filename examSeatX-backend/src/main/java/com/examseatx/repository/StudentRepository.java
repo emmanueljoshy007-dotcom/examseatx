@@ -34,4 +34,10 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
     // Count students per department
     @Query("SELECT s.department, COUNT(s) FROM Student s GROUP BY s.department")
     List<Object[]> countByDepartment();
+
+    @Query("SELECT UPPER(s.rollNumber) FROM Student s")
+    List<String> findAllRollNumbersUpper();
+
+    @Query("SELECT LOWER(s.email) FROM Student s WHERE s.email IS NOT NULL")
+    List<String> findAllEmailsLower();
 }
