@@ -147,13 +147,25 @@ public class SeatingService {
     private SeatingAllocationResponse mapToResponseDTO(SeatingPlan plan, Exam exam, List<SeatAssignment> assignments, String notes) {
         List<SeatingAllocationResponse.SeatAssignmentDTO> assignmentDTOs = new ArrayList<>();
         for (SeatAssignment sa : assignments) {
+            String subjCode = (sa.getStudent().getSubjectCode() != null && !sa.getStudent().getSubjectCode().isBlank())
+                    ? sa.getStudent().getSubjectCode()
+                    : exam.getSubjectCode();
+            String subjName = (sa.getStudent().getSubjectName() != null && !sa.getStudent().getSubjectName().isBlank())
+                    ? sa.getStudent().getSubjectName()
+                    : exam.getSubjectName();
             assignmentDTOs.add(new SeatingAllocationResponse.SeatAssignmentDTO(
                     sa.getId(),
                     sa.getStudent().getRollNumber(),
                     sa.getStudent().getFullName(),
                     sa.getStudent().getDepartment(),
+                    subjCode,
+                    subjName,
                     sa.getClassroom().getRoomNumber(),
                     sa.getClassroom().getBuilding(),
+                    sa.getClassroom().getFloor(),
+                    sa.getClassroom().getRows(),
+                    sa.getClassroom().getColumns(),
+                    sa.getClassroom().getCapacity(),
                     sa.getRow(),
                     sa.getCol(),
                     sa.getSeatLabel(),

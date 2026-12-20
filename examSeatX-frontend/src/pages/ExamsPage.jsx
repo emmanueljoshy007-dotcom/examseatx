@@ -350,17 +350,15 @@ function ExamsPage() {
                 <div className="bg-slate-950 border border-slate-800 rounded-lg p-1 flex items-center">
                   <button
                     onClick={() => setViewMode('grid')}
-                    className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                      viewMode === 'grid' ? 'bg-primary-600 text-white' : 'text-slate-400 hover:text-white'
-                    }`}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${viewMode === 'grid' ? 'bg-primary-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
                   >
                     <Grid size={13} /> 2D Desk Map
                   </button>
                   <button
                     onClick={() => setViewMode('table')}
-                    className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                      viewMode === 'table' ? 'bg-primary-600 text-white' : 'text-slate-400 hover:text-white'
-                    }`}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${viewMode === 'table' ? 'bg-primary-600 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
                   >
                     <List size={13} /> Roster Table
                   </button>
@@ -379,8 +377,16 @@ function ExamsPage() {
             {(() => {
               const hallsMap = new Map()
               activePlanModal.plan.assignments?.forEach(a => {
-                if (a.classroom && !hallsMap.has(a.classroom.roomNumber)) {
-                  hallsMap.set(a.classroom.roomNumber, a.classroom)
+                const roomNum = a.roomNumber || a.classroom?.roomNumber
+                if (roomNum && !hallsMap.has(roomNum)) {
+                  hallsMap.set(roomNum, a.classroom || {
+                    roomNumber: roomNum,
+                    building: a.building,
+                    floor: a.floor,
+                    rows: a.rows,
+                    columns: a.columns,
+                    capacity: a.capacity,
+                  })
                 }
               })
               const halls = Array.from(hallsMap.values())
@@ -395,11 +401,10 @@ function ExamsPage() {
                         <button
                           key={h.roomNumber}
                           onClick={() => setSelectedHallTab(h.roomNumber)}
-                          className={`text-xs px-3 py-1 rounded-lg font-semibold transition-colors ${
-                            (currentHall?.roomNumber === h.roomNumber)
+                          className={`text-xs px-3 py-1 rounded-lg font-semibold transition-colors ${(currentHall?.roomNumber === h.roomNumber)
                               ? 'bg-primary-600 text-white'
                               : 'bg-slate-800 text-slate-400 hover:text-white'
-                          }`}
+                            }`}
                         >
                           {h.roomNumber}
                         </button>
@@ -426,32 +431,37 @@ function ExamsPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                          {activePlanModal.plan.assignments?.map((a) => (
-                            <tr key={a.id} className="hover:bg-slate-800/50 transition-colors">
-                              <td className="py-3 px-4 text-white font-medium flex items-center gap-1.5">
-                                <MapPin size={13} className="text-slate-400" />
-                                {a.classroom.roomNumber}
-                              </td>
-                              <td className="py-3 px-4 font-mono font-bold text-primary-400">
-                                {a.seatLabel}
-                              </td>
-                              <td className="py-3 px-4 font-mono text-slate-300">
-                                {a.student.rollNumber}
-                              </td>
-                              <td className="py-3 px-4 text-white">
-                                {a.student.firstName} {a.student.lastName}
-                              </td>
-                              <td className="py-3 px-4 text-slate-400">
-                                <span className={`px-2 py-0.5 rounded text-xs ${
-                                  a.student.department === 'Computer Science'
-                                    ? 'bg-blue-500/10 text-blue-300 border border-blue-500/20'
-                                    : 'bg-purple-500/10 text-purple-300 border border-purple-500/20'
-                                }`}>
-                                  {a.student.department}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
+                          {activePlanModal.plan.assignments?.map((a) => {
+                            const roomNum = a.roomNumber || a.classroom?.roomNumber
+                            const rollNum = a.rollNumber || a.student?.rollNumber
+                            const fullName = a.studentName || [a.student?.firstName, a.student?.lastName].filter(Boolean).join(' ')
+                            const dept = a.department || a.student?.department
+                            return (
+                              <tr key={a.id} className="hover:bg-slate-800/50 transition-colors">
+                                <td className="py-3 px-4 text-white font-medium flex items-center gap-1.5">
+                                  <MapPin size={13} className="text-slate-400" />
+                                  {roomNum}
+                                </td>
+                                <td className="py-3 px-4 font-mono font-bold text-primary-400">
+                                  {a.seatLabel}
+                                </td>
+                                <td className="py-3 px-4 font-mono text-slate-300">
+                                  {rollNum}
+                                </td>
+                                <td className="py-3 px-4 text-white">
+                                  {fullName}
+                                </td>
+                                <td className="py-3 px-4 text-slate-400">
+                                  <span className={`px-2 py-0.5 rounded text-xs ${dept === 'Computer Science'
+                                      ? 'bg-blue-500/10 text-blue-300 border border-blue-500/20'
+                                      : 'bg-purple-500/10 text-purple-300 border border-purple-500/20'
+                                    }`}>
+                                    {dept}
+                                  </span>
+                                </td>
+                              </tr>
+                            )
+                          })}
                         </tbody>
                       </table>
                     </div>

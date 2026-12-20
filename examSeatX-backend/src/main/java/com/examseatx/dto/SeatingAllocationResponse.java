@@ -76,8 +76,14 @@ public class SeatingAllocationResponse {
         private String rollNumber;
         private String studentName;
         private String department;
+        private String subjectCode;
+        private String subjectName;
         private String roomNumber;
         private String building;
+        private Integer floor;
+        private Integer rows;
+        private Integer columns;
+        private Integer capacity;
         private int row;
         private int col;
         private String seatLabel;
@@ -98,6 +104,25 @@ public class SeatingAllocationResponse {
             this.qrCodeData = qrCodeData;
         }
 
+        public SeatAssignmentDTO(Long id, String rollNumber, String studentName, String department, String subjectCode, String subjectName, String roomNumber, String building, Integer floor, Integer rows, Integer columns, Integer capacity, int row, int col, String seatLabel, String qrCodeData) {
+            this.id = id;
+            this.rollNumber = rollNumber;
+            this.studentName = studentName;
+            this.department = department;
+            this.subjectCode = subjectCode;
+            this.subjectName = subjectName;
+            this.roomNumber = roomNumber;
+            this.building = building;
+            this.floor = floor;
+            this.rows = rows;
+            this.columns = columns;
+            this.capacity = capacity;
+            this.row = row;
+            this.col = col;
+            this.seatLabel = seatLabel;
+            this.qrCodeData = qrCodeData;
+        }
+
         public Long getId() { return id; }
         public void setId(Long id) { this.id = id; }
 
@@ -110,11 +135,29 @@ public class SeatingAllocationResponse {
         public String getDepartment() { return department; }
         public void setDepartment(String department) { this.department = department; }
 
+        public String getSubjectCode() { return subjectCode; }
+        public void setSubjectCode(String subjectCode) { this.subjectCode = subjectCode; }
+
+        public String getSubjectName() { return subjectName; }
+        public void setSubjectName(String subjectName) { this.subjectName = subjectName; }
+
         public String getRoomNumber() { return roomNumber; }
         public void setRoomNumber(String roomNumber) { this.roomNumber = roomNumber; }
 
         public String getBuilding() { return building; }
         public void setBuilding(String building) { this.building = building; }
+
+        public Integer getFloor() { return floor; }
+        public void setFloor(Integer floor) { this.floor = floor; }
+
+        public Integer getRows() { return rows; }
+        public void setRows(Integer rows) { this.rows = rows; }
+
+        public Integer getColumns() { return columns; }
+        public void setColumns(Integer columns) { this.columns = columns; }
+
+        public Integer getCapacity() { return capacity; }
+        public void setCapacity(Integer capacity) { this.capacity = capacity; }
 
         public int getRow() { return row; }
         public void setRow(int row) { this.row = row; }
