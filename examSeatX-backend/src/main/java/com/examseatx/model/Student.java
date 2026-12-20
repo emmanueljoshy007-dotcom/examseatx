@@ -17,7 +17,6 @@ public class Student {
     @Column(unique = true, nullable = false)
     private String rollNumber;
 
-    @NotBlank
     private String firstName;
 
     private String lastName;
@@ -30,6 +29,10 @@ public class Student {
     private String department;
 
     private Integer semester;
+
+    private String branchCode;
+
+    private String examType;
 
     private String academicYear;
 
@@ -48,7 +51,7 @@ public class Student {
 
     public Student() {}
 
-    public Student(Long id, String rollNumber, String firstName, String lastName, String email, String department, Integer semester, String academicYear, String program, String subjectCode, String subjectName, boolean active, LocalDateTime createdAt, LocalDateTime updatedAt) {
+    public Student(Long id, String rollNumber, String firstName, String lastName, String email, String department, Integer semester, String branchCode, String examType, String academicYear, String program, String subjectCode, String subjectName, boolean active, LocalDateTime createdAt, LocalDateTime updatedAt) {
         this.id = id;
         this.rollNumber = rollNumber;
         this.firstName = firstName;
@@ -56,6 +59,8 @@ public class Student {
         this.email = email;
         this.department = department;
         this.semester = semester;
+        this.branchCode = branchCode;
+        this.examType = examType;
         this.academicYear = academicYear;
         this.program = program;
         this.subjectCode = subjectCode;
@@ -77,6 +82,8 @@ public class Student {
         private String email;
         private String department;
         private Integer semester;
+        private String branchCode;
+        private String examType;
         private String academicYear;
         private String program;
         private String subjectCode;
@@ -92,6 +99,8 @@ public class Student {
         public StudentBuilder email(String email) { this.email = email; return this; }
         public StudentBuilder department(String department) { this.department = department; return this; }
         public StudentBuilder semester(Integer semester) { this.semester = semester; return this; }
+        public StudentBuilder branchCode(String branchCode) { this.branchCode = branchCode; return this; }
+        public StudentBuilder examType(String examType) { this.examType = examType; return this; }
         public StudentBuilder academicYear(String academicYear) { this.academicYear = academicYear; return this; }
         public StudentBuilder program(String program) { this.program = program; return this; }
         public StudentBuilder subjectCode(String subjectCode) { this.subjectCode = subjectCode; return this; }
@@ -101,7 +110,7 @@ public class Student {
         public StudentBuilder updatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; return this; }
 
         public Student build() {
-            return new Student(id, rollNumber, firstName, lastName, email, department, semester, academicYear, program, subjectCode, subjectName, active, createdAt, updatedAt);
+            return new Student(id, rollNumber, firstName, lastName, email, department, semester, branchCode, examType, academicYear, program, subjectCode, subjectName, active, createdAt, updatedAt);
         }
     }
 
@@ -137,6 +146,12 @@ public class Student {
     public Integer getSemester() { return semester; }
     public void setSemester(Integer semester) { this.semester = semester; }
 
+    public String getBranchCode() { return branchCode; }
+    public void setBranchCode(String branchCode) { this.branchCode = branchCode; }
+
+    public String getExamType() { return examType; }
+    public void setExamType(String examType) { this.examType = examType; }
+
     public String getAcademicYear() { return academicYear; }
     public void setAcademicYear(String academicYear) { this.academicYear = academicYear; }
 
@@ -159,8 +174,16 @@ public class Student {
     public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
 
     public String getFullName() {
-        if (lastName == null || lastName.isBlank()) {
+        boolean hasFirst = firstName != null && !firstName.isBlank();
+        boolean hasLast = lastName != null && !lastName.isBlank();
+        if (!hasFirst && !hasLast) {
+            return rollNumber != null ? rollNumber : "Candidate";
+        }
+        if (!hasLast) {
             return firstName;
+        }
+        if (!hasFirst) {
+            return lastName;
         }
         return firstName + " " + lastName;
     }

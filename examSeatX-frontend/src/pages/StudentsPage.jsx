@@ -8,13 +8,8 @@ import { studentsApi } from '../api/students'
 /**
  * StudentsPage - Full CRUD interface for student management
  *
- * Features:
- * 1. View all students in a searchable table
- * 2. Add individual student via form
- * 3. Upload bulk students via CSV
- * 4. Delete students
- *
- * API: GET/POST/DELETE /api/students
+ * Fields:
+ *   Register No, Semester, Branch Code, Department, Exam Type
  */
 function StudentsPage() {
   const [students, setStudents] = useState([])
@@ -24,18 +19,13 @@ function StudentsPage() {
   const [csvFile, setCsvFile] = useState(null)
   const [uploading, setUploading] = useState(false)
 
-  // Form state for adding a new student
+  // Form state for adding a new student (only the 5 required fields)
   const [formData, setFormData] = useState({
     rollNumber: '',
-    firstName: '',
-    lastName: '',
-    email: '',
-    department: '',
     semester: '',
-    academicYear: '2024-25',
-    program: 'B.Tech',
-    subjectCode: '',
-    subjectName: '',
+    branchCode: '',
+    department: '',
+    examType: 'Regular',
   })
 
   useEffect(() => {
@@ -59,15 +49,20 @@ function StudentsPage() {
     e.preventDefault()
     try {
       await studentsApi.create({
-        ...formData,
-        semester: parseInt(formData.semester),
+        rollNumber: formData.rollNumber.trim().toUpperCase(),
+        semester: parseInt(formData.semester, 10),
+        branchCode: formData.branchCode.trim().toUpperCase(),
+        department: formData.department.trim(),
+        examType: formData.examType,
       })
-      toast.success(`Student ${formData.firstName} ${formData.lastName} added!`)
+      toast.success(`Student ${formData.rollNumber.trim().toUpperCase()} added!`)
       setShowAddForm(false)
       setFormData({
-        rollNumber: '', firstName: '', lastName: '', email: '',
-        department: '', semester: '', academicYear: '2024-25', program: 'B.Tech',
-        subjectCode: '', subjectName: '',
+        rollNumber: '',
+        semester: '',
+        branchCode: '',
+        department: '',
+        examType: 'Regular',
       })
       fetchStudents()
     } catch (err) {
@@ -75,13 +70,13 @@ function StudentsPage() {
     }
   }
 
-  const handleDelete = async (id, name) => {
-    if (!confirm(`Delete ${name}? This cannot be undone.`)) return
+  const handleDelete = async (id, label) => {
+    if (!confirm(`Delete ${label}? This cannot be undone.`)) return
     try {
       await studentsApi.delete(id)
-      toast.success(`${name} deleted`)
+      toast.success(`${label} deleted`)
       setStudents(prev => prev.filter(s => s.id !== id))
-    } catch (err) {
+    } catch {
       toast.error('Failed to delete student')
     }
   }
@@ -103,11 +98,11 @@ function StudentsPage() {
 
   const downloadSampleCsv = () => {
     const csvContent =
-      "rollNumber,firstName,lastName,email,department,semester,academicYear,program,subjectCode,subjectName\n" +
-      "IT2024001,Alex,Johnson,alex@student.edu,Information Technology,7,2024-25,B.Tech,IT701,Cloud Computing\n" +
-      "IT2024002,Brian,Smith,brian@student.edu,Information Technology,7,2024-25,B.Tech,IT702,Cyber Security\n" +
-      "CS2024011,Dev,Patel,dev.patel@student.edu,Computer Science,5,2024-25,B.Tech,CS501,Database Management\n" +
-      "EC2024011,Karan,Verma,karan.verma@student.edu,Electronics,5,2024-25,B.Tech,EC501,Digital Signal Processing\n"
+      "registerNo,semester,branchCode,department,examType\n" +
+      "REG2024001,5,CS,Computer Science,Regular\n" +
+      "REG2024002,5,EC,Electronics,Regular\n" +
+      "REG2024003,7,IT,Information Technology,Supplementary\n" +
+      "REG2024004,7,IT,Information Technology,Regular\n"
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
@@ -120,13 +115,13 @@ function StudentsPage() {
   }
 
   // Filter students by search query
+  const q = searchQuery.toLowerCase()
   const filteredStudents = students.filter(s =>
-    s.rollNumber?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.firstName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.lastName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.department?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.subjectCode?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.subjectName?.toLowerCase().includes(searchQuery.toLowerCase())
+    s.rollNumber?.toLowerCase().includes(q) ||
+    String(s.semester || '').toLowerCase().includes(q) ||
+    s.branchCode?.toLowerCase().includes(q) ||
+    s.department?.toLowerCase().includes(q) ||
+    s.examType?.toLowerCase().includes(q)
   )
 
   if (loading) {
@@ -195,48 +190,40 @@ function StudentsPage() {
       {showAddForm && (
         <div className="card animate-slide-up">
           <h3 className="text-slate-200 font-semibold mb-4">Add New Student</h3>
-          <form onSubmit={handleAddStudent} className="grid grid-cols-2 gap-4">
+          <form onSubmit={handleAddStudent} className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-slate-400 text-sm mb-1">Roll Number *</label>
+              <label className="block text-slate-400 text-sm mb-1">Register No *</label>
               <input
                 type="text"
                 required
-                placeholder="e.g., CS2022001"
-                className="input-field"
+                placeholder="e.g., REG2024001"
+                className="input-field font-mono"
                 value={formData.rollNumber}
                 onChange={e => setFormData(p => ({ ...p, rollNumber: e.target.value }))}
               />
             </div>
             <div>
-              <label className="block text-slate-400 text-sm mb-1">Email</label>
+              <label className="block text-slate-400 text-sm mb-1">Semester *</label>
               <input
-                type="email"
-                placeholder="student@example.edu"
+                type="number"
+                required
+                min="1"
+                max="8"
+                placeholder="e.g., 5"
                 className="input-field"
-                value={formData.email}
-                onChange={e => setFormData(p => ({ ...p, email: e.target.value }))}
+                value={formData.semester}
+                onChange={e => setFormData(p => ({ ...p, semester: e.target.value }))}
               />
             </div>
             <div>
-              <label className="block text-slate-400 text-sm mb-1">First Name *</label>
+              <label className="block text-slate-400 text-sm mb-1">Branch Code *</label>
               <input
                 type="text"
                 required
-                placeholder="First name"
-                className="input-field"
-                value={formData.firstName}
-                onChange={e => setFormData(p => ({ ...p, firstName: e.target.value }))}
-              />
-            </div>
-            <div>
-              <label className="block text-slate-400 text-sm mb-1">Last Name *</label>
-              <input
-                type="text"
-                required
-                placeholder="Last name"
-                className="input-field"
-                value={formData.lastName}
-                onChange={e => setFormData(p => ({ ...p, lastName: e.target.value }))}
+                placeholder="e.g., CS, IT, EC"
+                className="input-field font-mono uppercase"
+                value={formData.branchCode}
+                onChange={e => setFormData(p => ({ ...p, branchCode: e.target.value }))}
               />
             </div>
             <div>
@@ -250,39 +237,22 @@ function StudentsPage() {
                 onChange={e => setFormData(p => ({ ...p, department: e.target.value }))}
               />
             </div>
-            <div>
-              <label className="block text-slate-400 text-sm mb-1">Semester</label>
-              <input
-                type="number"
-                min="1"
-                max="8"
-                placeholder="5"
+            <div className="md:col-span-2">
+              <label className="block text-slate-400 text-sm mb-1">Exam Type *</label>
+              <select
+                required
                 className="input-field"
-                value={formData.semester}
-                onChange={e => setFormData(p => ({ ...p, semester: e.target.value }))}
-              />
+                value={formData.examType}
+                onChange={e => setFormData(p => ({ ...p, examType: e.target.value }))}
+              >
+                <option value="Regular">Regular</option>
+                <option value="Supplementary">Supplementary</option>
+                <option value="Improvement">Improvement</option>
+                <option value="Internal">Internal</option>
+                <option value="Special">Special</option>
+              </select>
             </div>
-            <div>
-              <label className="block text-slate-400 text-sm mb-1">Subject / Elective Name</label>
-              <input
-                type="text"
-                placeholder="e.g., Cloud Computing"
-                className="input-field"
-                value={formData.subjectName}
-                onChange={e => setFormData(p => ({ ...p, subjectName: e.target.value }))}
-              />
-            </div>
-            <div>
-              <label className="block text-slate-400 text-sm mb-1">Subject Code</label>
-              <input
-                type="text"
-                placeholder="e.g., IT701"
-                className="input-field font-mono"
-                value={formData.subjectCode}
-                onChange={e => setFormData(p => ({ ...p, subjectCode: e.target.value }))}
-              />
-            </div>
-            <div className="col-span-2 flex gap-3 justify-end">
+            <div className="md:col-span-2 flex gap-3 justify-end">
               <button
                 type="button"
                 onClick={() => setShowAddForm(false)}
@@ -303,7 +273,7 @@ function StudentsPage() {
         <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
         <input
           type="text"
-          placeholder="Search by roll number, name, or department..."
+          placeholder="Search by register no, semester, branch code, department, or exam type..."
           className="input-field pl-9"
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
@@ -315,7 +285,7 @@ function StudentsPage() {
         <EmptyState
           icon={Users}
           title="No students found"
-          description={searchQuery ? 'Try a different search term.' : 'Add your first student or upload a CSV file.'}
+          description={searchQuery ? 'Try a different search term.' : 'Add your first student or upload an Excel/CSV file.'}
           action={
             !searchQuery && (
               <button onClick={() => setShowAddForm(true)} className="btn-primary flex items-center gap-2">
@@ -329,11 +299,11 @@ function StudentsPage() {
           <table className="w-full">
             <thead>
               <tr className="border-b border-slate-700">
-                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Roll #</th>
-                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Name</th>
-                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Department</th>
+                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Register No</th>
                 <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Semester</th>
-                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Subject / Elective</th>
+                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Branch Code</th>
+                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Department</th>
+                <th className="text-left text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Exam Type</th>
                 <th className="text-right text-slate-400 text-xs font-medium uppercase tracking-wider px-6 py-3">Actions</th>
               </tr>
             </thead>
@@ -348,23 +318,21 @@ function StudentsPage() {
                   <td className="px-6 py-3">
                     <span className="font-mono text-primary-400 text-sm">{student.rollNumber}</span>
                   </td>
-                  <td className="px-6 py-3 text-slate-200 font-medium">
-                    {student.firstName} {student.lastName}
+                  <td className="px-6 py-3 text-slate-300 text-sm">Sem {student.semester}</td>
+                  <td className="px-6 py-3">
+                    <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-700/70 text-slate-200">
+                      {student.branchCode || '—'}
+                    </span>
                   </td>
                   <td className="px-6 py-3 text-slate-400 text-sm">{student.department}</td>
-                  <td className="px-6 py-3 text-slate-400 text-sm">Sem {student.semester}</td>
-                  <td className="px-6 py-3 text-slate-300 text-sm">
-                    {student.subjectName || student.subjectCode ? (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-primary-500/10 text-primary-400 text-xs font-mono">
-                        {student.subjectCode ? `[${student.subjectCode}] ` : ''}{student.subjectName || ''}
-                      </span>
-                    ) : (
-                      <span className="text-slate-500 text-xs">{student.program || 'Standard'}</span>
-                    )}
+                  <td className="px-6 py-3">
+                    <span className="px-2 py-0.5 rounded bg-primary-500/10 text-primary-400 text-xs font-medium">
+                      {student.examType || 'Regular'}
+                    </span>
                   </td>
                   <td className="px-6 py-3 text-right">
                     <button
-                      onClick={() => handleDelete(student.id, `${student.firstName} ${student.lastName}`)}
+                      onClick={() => handleDelete(student.id, student.rollNumber)}
                       className="text-slate-500 hover:text-red-400 transition-colors p-1"
                     >
                       <Trash2 size={15} />

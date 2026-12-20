@@ -53,8 +53,17 @@ public class StudentController {
     }
 
     @PostMapping
-    public Student createStudent(@RequestBody Student student) {
-        return studentRepository.save(student);
+    public ResponseEntity<?> createStudent(@RequestBody Student student) {
+        if (student.getRollNumber() != null) {
+            student.setRollNumber(student.getRollNumber().trim().toUpperCase());
+            if (studentRepository.existsByRollNumber(student.getRollNumber())) {
+                return ResponseEntity.badRequest().body(Map.of("message", "Register No '" + student.getRollNumber() + "' already exists."));
+            }
+        }
+        if (student.getEmail() != null && student.getEmail().isBlank()) {
+            student.setEmail(null);
+        }
+        return ResponseEntity.ok(studentRepository.save(student));
     }
 
     @PutMapping("/{id}")
@@ -65,6 +74,8 @@ public class StudentController {
             existing.setEmail(updated.getEmail());
             existing.setDepartment(updated.getDepartment());
             existing.setSemester(updated.getSemester());
+            existing.setBranchCode(updated.getBranchCode());
+            existing.setExamType(updated.getExamType());
             existing.setAcademicYear(updated.getAcademicYear());
             existing.setProgram(updated.getProgram());
             existing.setSubjectCode(updated.getSubjectCode());
@@ -146,7 +157,7 @@ public class StudentController {
                 }
             }
 
-            int rollCol = 0, nameCol = 1, emailCol = -1, deptCol = -1, semCol = -1, acadCol = -1, progCol = -1, subjCodeCol = -1, subjNameCol = -1;
+            int rollCol = 0, nameCol = -1, emailCol = -1, deptCol = -1, semCol = -1, branchCol = -1, examTypeCol = -1, acadCol = -1, progCol = -1, subjCodeCol = -1, subjNameCol = -1;
             boolean hasHeader = false;
 
             if (!dataRows.isEmpty()) {
@@ -162,11 +173,18 @@ public class StudentController {
                         matchesHeader = true;
                     } else if (h.contains("mail")) {
                         emailCol = i;
-                    } else if (h.contains("dept") || h.contains("branch") || h.contains("department")) {
+                    } else if (h.contains("branch")) {
+                        branchCol = i;
+                        matchesHeader = true;
+                    } else if (h.contains("dept") || h.contains("department")) {
                         deptCol = i;
                         matchesHeader = true;
                     } else if (h.contains("sem")) {
                         semCol = i;
+                        matchesHeader = true;
+                    } else if (h.contains("examtype") || h.equals("type")) {
+                        examTypeCol = i;
+                        matchesHeader = true;
                     } else if (h.contains("year") || h.contains("batch")) {
                         acadCol = i;
                     } else if (h.contains("prog")) {
@@ -189,12 +207,12 @@ public class StudentController {
                 String[] tokens = dataRows.get(r);
                 if (tokens.length == 0) continue;
 
-                String roll = (rollCol < tokens.length) ? tokens[rollCol].trim() : "";
+                String roll = (rollCol < tokens.length) ? tokens[rollCol].trim().toUpperCase() : "";
                 if (roll.isEmpty()) continue;
 
                 // Skip header row if somehow repeated
                 String lowerRoll = roll.toLowerCase();
-                if (lowerRoll.contains("roll") || lowerRoll.contains("id") || lowerRoll.equals("rollnumber") || lowerRoll.equals("student_id")) {
+                if (lowerRoll.contains("roll") || lowerRoll.contains("register") || lowerRoll.equals("regno") || lowerRoll.equals("id") || lowerRoll.equals("rollnumber") || lowerRoll.equals("student_id")) {
                     continue;
                 }
 
@@ -204,11 +222,13 @@ public class StudentController {
                     continue;
                 }
 
-                String firstName = "Student";
+                String firstName = "";
                 String lastName = "";
                 String email = null;
                 String department = "Computer Science";
                 Integer semester = 5;
+                String branchCode = null;
+                String examType = "Regular";
                 String academicYear = "2024-25";
                 String program = "B.Tech";
                 String subjectCode = null;
@@ -226,10 +246,17 @@ public class StudentController {
                     if (deptCol >= 0 && deptCol < tokens.length && !tokens[deptCol].isBlank()) {
                         department = tokens[deptCol].trim();
                     }
+                    if (branchCol >= 0 && branchCol < tokens.length && !tokens[branchCol].isBlank()) {
+                        branchCode = tokens[branchCol].trim().toUpperCase();
+                        if (deptCol < 0) department = branchCode;
+                    }
                     if (semCol >= 0 && semCol < tokens.length && !tokens[semCol].isBlank()) {
                         try {
                             semester = Integer.parseInt(tokens[semCol].replaceAll("[^0-9]", ""));
                         } catch (Exception ignored) {}
+                    }
+                    if (examTypeCol >= 0 && examTypeCol < tokens.length && !tokens[examTypeCol].isBlank()) {
+                        examType = tokens[examTypeCol].trim();
                     }
                     if (acadCol >= 0 && acadCol < tokens.length && !tokens[acadCol].isBlank()) {
                         academicYear = tokens[acadCol].trim();
@@ -244,47 +271,57 @@ public class StudentController {
                         subjectName = tokens[subjNameCol].trim();
                     }
                 } else {
-                    // Positional fallback
-                    if (tokens.length >= 2 && !tokens[1].isBlank()) {
-                        String[] nameParts = tokens[1].trim().split("\\s+", 2);
-                        firstName = nameParts[0];
-                        if (nameParts.length > 1) lastName = nameParts[1];
-                    }
-                    if (tokens.length >= 3 && !tokens[2].isBlank()) {
-                        if (tokens[2].contains("@")) {
-                            email = tokens[2];
-                        } else if (lastName.isEmpty()) {
-                            lastName = tokens[2];
-                        } else {
-                            department = tokens[2];
-                        }
-                    }
-                    if (tokens.length >= 4 && !tokens[3].isBlank()) {
-                        if (tokens[3].contains("@")) {
-                            email = tokens[3];
-                        } else {
-                            department = tokens[3];
-                        }
-                    }
-                    if (tokens.length >= 5 && !tokens[4].isBlank()) {
-                        department = tokens[4];
-                    }
-                    if (tokens.length >= 6 && !tokens[5].isBlank()) {
+                    // Positional fallback: check if 2nd token looks like Semester (e.g., 1..8) -> 5-column format: registerNo, semester, branchCode, department, examType
+                    boolean fiveColFormat = tokens.length >= 4 && tokens[1].trim().matches("^[1-8]$");
+                    if (fiveColFormat) {
                         try {
-                            semester = Integer.parseInt(tokens[5].replaceAll("[^0-9]", ""));
+                            semester = Integer.parseInt(tokens[1].trim());
                         } catch (Exception ignored) {}
-                    }
-                    if (tokens.length >= 7 && !tokens[6].isBlank()) {
-                        academicYear = tokens[6];
-                    }
-                    if (tokens.length >= 8 && !tokens[7].isBlank()) {
-                        program = tokens[7];
-                    }
-                    if (tokens.length >= 9 && !tokens[8].isBlank()) {
-                        subjectCode = tokens[8].trim();
-                    }
-                    if (tokens.length >= 10 && !tokens[9].isBlank()) {
-                        subjectName = tokens[9].trim();
+                        if (!tokens[2].isBlank()) branchCode = tokens[2].trim().toUpperCase();
+                        if (!tokens[3].isBlank()) department = tokens[3].trim();
+                        if (tokens.length >= 5 && !tokens[4].isBlank()) examType = tokens[4].trim();
+                    } else {
+                        if (tokens.length >= 2 && !tokens[1].isBlank()) {
+                            String[] nameParts = tokens[1].trim().split("\\s+", 2);
+                            firstName = nameParts[0];
+                            if (nameParts.length > 1) lastName = nameParts[1];
+                        }
+                        if (tokens.length >= 3 && !tokens[2].isBlank()) {
+                            if (tokens[2].contains("@")) {
+                                email = tokens[2];
+                            } else if (lastName.isEmpty()) {
+                                lastName = tokens[2];
+                            } else {
+                                department = tokens[2];
+                            }
+                        }
+                        if (tokens.length >= 4 && !tokens[3].isBlank()) {
+                            if (tokens[3].contains("@")) {
+                                email = tokens[3];
+                            } else {
+                                department = tokens[3];
+                            }
+                        }
+                        if (tokens.length >= 5 && !tokens[4].isBlank()) {
+                            department = tokens[4];
+                        }
+                        if (tokens.length >= 6 && !tokens[5].isBlank()) {
+                            try {
+                                semester = Integer.parseInt(tokens[5].replaceAll("[^0-9]", ""));
+                            } catch (Exception ignored) {}
+                        }
+                        if (tokens.length >= 7 && !tokens[6].isBlank()) {
+                            academicYear = tokens[6];
+                        }
+                        if (tokens.length >= 8 && !tokens[7].isBlank()) {
+                            program = tokens[7];
+                        }
+                        if (tokens.length >= 9 && !tokens[8].isBlank()) {
+                            subjectCode = tokens[8].trim();
+                        }
+                        if (tokens.length >= 10 && !tokens[9].isBlank()) {
+                            subjectName = tokens[9].trim();
+                        }
                     }
                 }
 
@@ -307,6 +344,8 @@ public class StudentController {
                         .email(email)
                         .department(department)
                         .semester(semester)
+                        .branchCode(branchCode)
+                        .examType(examType)
                         .academicYear(academicYear)
                         .program(program)
                         .subjectCode(subjectCode)
