@@ -2,19 +2,14 @@ package com.examseatx.controller;
 
 import com.examseatx.model.Student;
 import com.examseatx.repository.StudentRepository;
-import com.opencsv.CSVReader;
-import org.apache.poi.ss.usermodel.*;
+import com.examseatx.util.SpreadsheetUtil;
+import com.examseatx.util.SpreadsheetUtil.SheetTable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.StringReader;
-import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 @RestController
@@ -92,16 +87,6 @@ public class StudentController {
         return ResponseEntity.noContent().build();
     }
 
-    private static class SheetTable {
-        final String sheetName;
-        final List<String[]> rows;
-
-        SheetTable(String sheetName, List<String[]> rows) {
-            this.sheetName = sheetName;
-            this.rows = rows;
-        }
-    }
-
     private static class HeaderMapping {
         boolean hasHeader = false;
         int headerRowIndex = -1;
@@ -137,12 +122,9 @@ public class StudentController {
         List<Student> studentsToSave = new ArrayList<>();
         List<String> processedSheets = new ArrayList<>();
         int skippedDuplicates = 0;
-        String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename().toLowerCase() : "";
 
         try {
-            List<SheetTable> tables = (originalFilename.endsWith(".xlsx") || originalFilename.endsWith(".xls"))
-                    ? parseExcelSheets(file)
-                    : List.of(new SheetTable("CSV", parseCsvRows(file)));
+            List<SheetTable> tables = SpreadsheetUtil.readTables(file);
 
             if (tables.isEmpty()) {
                 return ResponseEntity.badRequest().body(Map.of(
@@ -155,7 +137,7 @@ public class StudentController {
             List<HeaderMapping> mappings = new ArrayList<>(tables.size());
             boolean anySheetHasHeader = false;
             for (SheetTable table : tables) {
-                HeaderMapping m = detectHeaderMapping(table.rows);
+                HeaderMapping m = detectHeaderMapping(table.getRows());
                 mappings.add(m);
                 if (m.hasHeader) anySheetHasHeader = true;
             }
@@ -170,22 +152,22 @@ public class StudentController {
 
                 // In multi-sheet workbooks, skip notes/README/placeholder sheets that lack table headers
                 if (tables.size() > 1 && !mapping.hasHeader) {
-                    log.info("Skipping non-table / notes sheet: {}", table.sheetName);
+                    log.info("Skipping non-table / notes sheet: {}", table.getSheetName());
                     continue;
                 }
-                if (isNotesSheetName(table.sheetName) && !mapping.hasHeader) {
+                if (SpreadsheetUtil.isNotesSheetName(table.getSheetName()) && !mapping.hasHeader) {
                     continue;
                 }
 
                 int startIndex = mapping.hasHeader ? mapping.headerRowIndex + 1 : 0;
                 if (!mapping.hasHeader) {
-                    mapping.rollCol = inferFirstNonEmptyColumn(table.rows);
+                    mapping.rollCol = SpreadsheetUtil.inferFirstNonEmptyColumn(table.getRows());
                 }
 
                 int savedFromSheet = 0;
 
-                for (int r = startIndex; r < table.rows.size(); r++) {
-                    String[] tokens = table.rows.get(r);
+                for (int r = startIndex; r < table.getRows().size(); r++) {
+                    String[] tokens = table.getRows().get(r);
                     if (tokens.length == 0) continue;
 
                     String roll = (mapping.rollCol >= 0 && mapping.rollCol < tokens.length)
@@ -332,7 +314,7 @@ public class StudentController {
                 }
 
                 if (savedFromSheet > 0) {
-                    processedSheets.add(table.sheetName);
+                    processedSheets.add(table.getSheetName());
                 }
             }
 
@@ -371,108 +353,6 @@ public class StudentController {
         }
     }
 
-    private List<SheetTable> parseExcelSheets(MultipartFile file) throws Exception {
-        List<SheetTable> tables = new ArrayList<>();
-        try (Workbook workbook = WorkbookFactory.create(file.getInputStream())) {
-            FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
-            DataFormatter formatter = new DataFormatter();
-
-            for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
-                Sheet sheet = workbook.getSheetAt(s);
-                if (sheet == null) continue;
-
-                List<String[]> sheetRows = new ArrayList<>();
-                for (Row row : sheet) {
-                    if (row == null) continue;
-                    int lastCol = Math.max(row.getLastCellNum(), 10);
-                    String[] tokens = new String[lastCol];
-                    boolean hasData = false;
-                    for (int cn = 0; cn < lastCol; cn++) {
-                        Cell cell = row.getCell(cn, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
-                        tokens[cn] = extractCellText(cell, formatter, evaluator);
-                        if (!tokens[cn].isEmpty()) hasData = true;
-                    }
-                    if (hasData) {
-                        sheetRows.add(tokens);
-                    }
-                }
-                if (!sheetRows.isEmpty()) {
-                    tables.add(new SheetTable(sheet.getSheetName(), sheetRows));
-                }
-            }
-        }
-        return tables;
-    }
-
-    private String extractCellText(Cell cell, DataFormatter formatter, FormulaEvaluator evaluator) {
-        if (cell == null) return "";
-        try {
-            CellType type = cell.getCellType();
-            if (type == CellType.FORMULA) {
-                CellValue evaluated = evaluator.evaluate(cell);
-                if (evaluated == null) return "";
-                return switch (evaluated.getCellType()) {
-                    case STRING -> evaluated.getStringValue().trim();
-                    case NUMERIC -> formatNumericValue(evaluated.getNumberValue(), cell, formatter, evaluator);
-                    case BOOLEAN -> String.valueOf(evaluated.getBooleanValue());
-                    default -> "";
-                };
-            }
-            if (type == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell)) {
-                return formatNumericValue(cell.getNumericCellValue(), cell, formatter, evaluator);
-            }
-            return formatter.formatCellValue(cell, evaluator).trim();
-        } catch (Exception e) {
-            return formatter.formatCellValue(cell).trim();
-        }
-    }
-
-    private String formatNumericValue(double val, Cell cell, DataFormatter formatter, FormulaEvaluator evaluator) {
-        if (val == Math.rint(val) && !Double.isInfinite(val)) {
-            return BigDecimal.valueOf(val).stripTrailingZeros().toPlainString();
-        }
-        String formatted = formatter.formatCellValue(cell, evaluator).trim();
-        return formatted.isEmpty() ? BigDecimal.valueOf(val).stripTrailingZeros().toPlainString() : formatted;
-    }
-
-    private List<String[]> parseCsvRows(MultipartFile file) throws Exception {
-        List<String[]> rows = new ArrayList<>();
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
-            String rawLine;
-            int lineNumber = 0;
-            while ((rawLine = reader.readLine()) != null) {
-                lineNumber++;
-                String line = rawLine.trim();
-                if (lineNumber == 1 && line.startsWith("\uFEFF")) {
-                    line = line.substring(1).trim();
-                }
-                if (line.isEmpty() || line.startsWith("#")) continue;
-
-                if (line.contains(",") && line.contains("\"")) {
-                    try (CSVReader csvReader = new CSVReader(new StringReader(line))) {
-                        String[] parsed = csvReader.readNext();
-                        if (parsed != null) {
-                            for (int i = 0; i < parsed.length; i++) {
-                                parsed[i] = parsed[i].trim();
-                            }
-                            rows.add(parsed);
-                            continue;
-                        }
-                    } catch (Exception ignored) {}
-                }
-
-                String delimiter = line.contains(",") ? "," : (line.contains(";") ? ";" : "\t");
-                String[] tokens = line.split(delimiter, -1);
-                for (int i = 0; i < tokens.length; i++) {
-                    tokens[i] = tokens[i].trim().replace("\"", "");
-                }
-                rows.add(tokens);
-            }
-        }
-        return rows;
-    }
-
     private HeaderMapping detectHeaderMapping(List<String[]> dataRows) {
         HeaderMapping best = new HeaderMapping();
         int maxScan = Math.min(15, dataRows.size());
@@ -491,7 +371,7 @@ public class StudentController {
                 String h = raw.toLowerCase().replaceAll("[^a-z0-9]", "");
                 if (h.isEmpty()) continue;
 
-                if (h.equals("slno") || h.equals("sl") || h.equals("sno") || h.equals("srno") || h.equals("serialno") || h.equals("serial")) {
+                if (SpreadsheetUtil.isSerialHeader(h)) {
                     candidate.serialCol = i;
                 } else if (isRegisterHeader(h)) {
                     candidate.rollCol = i;
@@ -543,18 +423,6 @@ public class StudentController {
         return best;
     }
 
-    private boolean isNotesSheetName(String name) {
-        if (name == null) return false;
-        String lower = name.trim().toLowerCase();
-        return lower.contains("note")
-                || lower.contains("readme")
-                || lower.contains("info")
-                || lower.contains("summary")
-                || lower.contains("instruction")
-                || lower.contains("overview")
-                || lower.contains("placeholder");
-    }
-
     private boolean isRegisterHeader(String h) {
         if (h.contains("regular")) return false;
         return h.contains("roll")
@@ -569,15 +437,6 @@ public class StudentController {
                 || h.contains("studentid")
                 || h.contains("candidateid")
                 || h.contains("enroll");
-    }
-
-    private int inferFirstNonEmptyColumn(List<String[]> dataRows) {
-        for (String[] row : dataRows) {
-            for (int i = 0; i < row.length; i++) {
-                if (!row[i].isBlank()) return i;
-            }
-        }
-        return 0;
     }
 
     private boolean isSkippableOrProse(String roll) {

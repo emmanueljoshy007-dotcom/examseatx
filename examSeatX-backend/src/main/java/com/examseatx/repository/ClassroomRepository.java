@@ -25,4 +25,7 @@ public interface ClassroomRepository extends JpaRepository<Classroom, Long> {
     // Get total seat capacity across all available rooms
     @Query("SELECT SUM(c.capacity) FROM Classroom c WHERE c.available = true")
     Long totalAvailableCapacity();
+
+    @Query("SELECT UPPER(c.roomNumber) FROM Classroom c")
+    List<String> findAllRoomNumbersUpper();
 }

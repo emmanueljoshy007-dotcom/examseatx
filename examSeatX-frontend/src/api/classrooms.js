@@ -21,4 +21,13 @@ export const classroomsApi = {
 
   // PATCH /api/classrooms/:id/toggle-availability
   toggleAvailability: (id) => api.patch(`/classrooms/${id}/toggle-availability`),
+
+  // POST /api/classrooms/upload
+  uploadFile: (file) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    return api.post('/classrooms/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
 }

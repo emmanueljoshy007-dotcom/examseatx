@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Plus, Building2, Trash2, ToggleLeft, ToggleRight, Grid } from 'lucide-react'
+import { Plus, Building2, Trash2, ToggleLeft, ToggleRight, Grid, Upload, FileDown } from 'lucide-react'
 import toast from 'react-hot-toast'
 import LoadingSpinner from '../components/LoadingSpinner'
 import EmptyState from '../components/EmptyState'
@@ -10,16 +10,16 @@ import { classroomsApi } from '../api/classrooms'
  *
  * Features:
  * 1. View all classrooms with capacity info
- * 2. Add classroom with grid dimensions
- * 3. Toggle availability
- * 4. Delete classroom
- *
- * The grid model (rows x columns) is used by the CSP seating engine.
+ * 2. Add classroom with bench count (2 students per bench)
+ * 3. Bulk upload classrooms via Excel (.xlsx/.xls) or CSV (.csv)
+ * 4. Toggle availability & delete classroom
  */
 function ClassroomsPage() {
   const [classrooms, setClassrooms] = useState([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
+  const [excelFile, setExcelFile] = useState(null)
+  const [uploading, setUploading] = useState(false)
   const [formData, setFormData] = useState({
     roomNumber: '',
     building: '',
@@ -100,6 +100,38 @@ function ClassroomsPage() {
     }
   }
 
+  const handleFileUpload = async () => {
+    if (!excelFile) return
+    try {
+      setUploading(true)
+      const response = await classroomsApi.uploadFile(excelFile)
+      toast.success(response.data.message || `Imported ${response.data.importedCount} classrooms!`)
+      setExcelFile(null)
+      fetchClassrooms()
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'File upload failed. Please check the file format.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const downloadSampleCsv = () => {
+    const csvContent =
+      "roomNumber,building,floor,benches,notes\n" +
+      "C-101,Main Block,1,20,Ground/First floor hall\n" +
+      "C-102,Main Block,1,24,\n" +
+      "C-214,Academic Block,2,30,Lab wing\n"
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.setAttribute('download', 'classrooms_template.csv')
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  }
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -113,20 +145,56 @@ function ClassroomsPage() {
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-100">Classrooms</h1>
           <p className="text-slate-400 mt-1">
             {classrooms.length} rooms — {totalCapacity} available seats total
           </p>
         </div>
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="btn-primary flex items-center gap-2"
-        >
-          <Plus size={16} />
-          Add Classroom
-        </button>
+        <div className="flex flex-wrap gap-3">
+          <button
+            onClick={downloadSampleCsv}
+            className="btn-secondary flex items-center gap-2 text-xs"
+            title="Download CSV template"
+          >
+            <FileDown size={15} />
+            Sample CSV Template
+          </button>
+
+          <label className="btn-secondary cursor-pointer flex items-center gap-2 text-xs">
+            <Upload size={15} />
+            {excelFile ? `Selected: ${excelFile.name}` : 'Upload Excel / CSV'}
+            <input
+              type="file"
+              accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xls,application/vnd.ms-excel"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files && e.target.files[0]) {
+                  setExcelFile(e.target.files[0])
+                  e.target.value = ''
+                }
+              }}
+            />
+          </label>
+          {excelFile && (
+            <button
+              onClick={handleFileUpload}
+              disabled={uploading}
+              className="btn-primary flex items-center gap-2 text-xs font-bold animate-pulse"
+            >
+              <Upload size={14} />
+              {uploading ? 'Importing...' : 'Confirm Upload'}
+            </button>
+          )}
+          <button
+            onClick={() => setShowForm(!showForm)}
+            className="btn-primary flex items-center gap-2 text-xs"
+          >
+            <Plus size={15} />
+            Add Classroom
+          </button>
+        </div>
       </div>
 
       {/* Add Form */}
