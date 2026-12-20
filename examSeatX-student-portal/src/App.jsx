@@ -1,14 +1,38 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Search, MapPin, Clock, BookOpen, GraduationCap, CheckCircle2, AlertCircle, ShieldCheck } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { studentsApi } from './api/students'
+import api from './api/axios'
 
 function App() {
   const [rollNumber, setRollNumber] = useState('')
   const [seatResults, setSeatResults] = useState(null)
   const [studentInfo, setStudentInfo] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [statusMessage, setStatusMessage] = useState('')
   const [error, setError] = useState(null)
+
+  // Silently wake up the backend server as soon as the page opens
+  useEffect(() => {
+    api.get('/health').catch(() => {})
+  }, [])
+
+  const lookupWithRetry = async (cleanRoll, retries = 3) => {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await studentsApi.lookupSeat(cleanRoll)
+      } catch (err) {
+        const status = err.response?.status
+        const isTransient = !err.response || status === 502 || status === 503 || status === 504 || err.code === 'ECONNABORTED'
+        if (isTransient && attempt < retries) {
+          setStatusMessage('Waking up examination server, please wait a moment...')
+          await new Promise((res) => setTimeout(res, 5000))
+          continue
+        }
+        throw err
+      }
+    }
+  }
 
   const handleSearch = async (e) => {
     e.preventDefault()
@@ -16,13 +40,14 @@ function App() {
     if (!cleanRoll) return
 
     setLoading(true)
+    setStatusMessage('')
     setError(null)
     setSeatResults(null)
     setStudentInfo(null)
 
     try {
-      // 1. Fetch active seat assignment from production API
-      const seatRes = await studentsApi.lookupSeat(cleanRoll)
+      // 1. Fetch active seat assignment from production API (with cold-start retry)
+      const seatRes = await lookupWithRetry(cleanRoll)
       if (seatRes.data && seatRes.data.length > 0) {
         setSeatResults(seatRes.data)
       } else {
@@ -33,10 +58,11 @@ function App() {
       if (err.response?.status === 404) {
         await checkStudentFallback(cleanRoll)
       } else {
-        setError('Unable to connect to the examination server. Please ensure you have an active internet connection.')
+        setError('Unable to connect to the examination server. Please wait 30 seconds and try again.')
       }
     } finally {
       setLoading(false)
+      setStatusMessage('')
     }
   }
 
@@ -97,6 +123,14 @@ function App() {
             )}
           </button>
         </form>
+
+        {/* Cold-start status message */}
+        {statusMessage && (
+          <div className="mt-4 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center gap-3">
+            <Clock size={18} className="text-amber-400 shrink-0 animate-pulse" />
+            <p className="text-xs text-amber-200">{statusMessage}</p>
+          </div>
+        )}
 
         {/* Error Alert */}
         {error && (
