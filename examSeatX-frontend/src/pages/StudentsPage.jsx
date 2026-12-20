@@ -162,6 +162,7 @@ function StudentsPage() {
               onChange={(e) => {
                 if (e.target.files && e.target.files[0]) {
                   setCsvFile(e.target.files[0])
+                  e.target.value = ''
                 }
               }}
             />

@@ -2,6 +2,7 @@ package com.examseatx.controller;
 
 import com.examseatx.model.Student;
 import com.examseatx.repository.StudentRepository;
+import com.opencsv.CSVReader;
 import org.apache.poi.ss.usermodel.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,10 +12,10 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.StringReader;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 @RestController
 @RequestMapping("/api/students")
@@ -91,12 +92,28 @@ public class StudentController {
         return ResponseEntity.noContent().build();
     }
 
+    private static class HeaderMapping {
+        boolean hasHeader = false;
+        int headerRowIndex = -1;
+        int matchScore = 0;
+        int rollCol = 0;
+        int serialCol = -1;
+        int nameCol = -1;
+        int emailCol = -1;
+        int deptCol = -1;
+        int semCol = -1;
+        int branchCol = -1;
+        int examTypeCol = -1;
+        int acadCol = -1;
+        int progCol = -1;
+        int subjCodeCol = -1;
+        int subjNameCol = -1;
+    }
+
     /**
      * Resilient Student Bulk Upload.
-     * Supports both Excel (.xlsx, .xls) and CSV (.csv) formats with 2 to 8 columns:
-     * - rollNumber, name
-     * - rollNumber, firstName, lastName
-     * - rollNumber, firstName, lastName, email, department, semester, academicYear, program
+     * Supports Excel (.xlsx, .xls) and CSV (.csv) with header auto-detection
+     * (including sheets with banner/title rows, serial columns, formulas, and numeric IDs).
      */
     @PostMapping(value = "/upload-csv", consumes = {"multipart/form-data"})
     public ResponseEntity<Map<String, Object>> uploadStudentsCsv(@RequestParam("file") MultipartFile file) {
@@ -110,114 +127,40 @@ public class StudentController {
         List<Student> studentsToSave = new ArrayList<>();
         int skippedDuplicates = 0;
         String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename().toLowerCase() : "";
-        List<String[]> dataRows = new ArrayList<>();
 
         try {
-            if (originalFilename.endsWith(".xlsx") || originalFilename.endsWith(".xls")) {
-                // Parse Excel spreadsheet
-                try (Workbook workbook = WorkbookFactory.create(file.getInputStream())) {
-                    Sheet sheet = workbook.getSheetAt(0);
-                    DataFormatter formatter = new DataFormatter();
-                    for (Row row : sheet) {
-                        if (row == null) continue;
-                        int lastCol = Math.max(row.getLastCellNum(), 8);
-                        String[] tokens = new String[lastCol];
-                        boolean hasData = false;
-                        for (int cn = 0; cn < lastCol; cn++) {
-                            Cell cell = row.getCell(cn, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
-                            tokens[cn] = cell != null ? formatter.formatCellValue(cell).trim() : "";
-                            if (!tokens[cn].isEmpty()) hasData = true;
-                        }
-                        if (hasData) {
-                            dataRows.add(tokens);
-                        }
-                    }
-                }
-            } else {
-                // Parse CSV / TXT
-                try (BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
-                    String rawLine;
-                    int lineNumber = 0;
-                    while ((rawLine = reader.readLine()) != null) {
-                        lineNumber++;
-                        String line = rawLine.trim();
-                        if (lineNumber == 1 && line.startsWith("\uFEFF")) {
-                            line = line.substring(1).trim();
-                        }
-                        if (line.isEmpty() || line.startsWith("#")) continue;
+            List<String[]> dataRows = (originalFilename.endsWith(".xlsx") || originalFilename.endsWith(".xls"))
+                    ? parseExcelRows(file)
+                    : parseCsvRows(file);
 
-                        String delimiter = line.contains(",") ? "," : (line.contains(";") ? ";" : "\t");
-                        String[] tokens = line.split(delimiter, -1);
-                        for (int i = 0; i < tokens.length; i++) {
-                            tokens[i] = tokens[i].trim().replace("\"", "");
-                        }
-                        dataRows.add(tokens);
-                    }
-                }
+            if (dataRows.isEmpty()) {
+                return ResponseEntity.badRequest().body(Map.of(
+                        "success", false,
+                        "message", "No rows found in the uploaded file. Please check that the spreadsheet is not empty."
+                ));
             }
 
-            int rollCol = 0, nameCol = -1, emailCol = -1, deptCol = -1, semCol = -1, branchCol = -1, examTypeCol = -1, acadCol = -1, progCol = -1, subjCodeCol = -1, subjNameCol = -1;
-            boolean hasHeader = false;
+            HeaderMapping mapping = detectHeaderMapping(dataRows);
+            int startIndex = mapping.hasHeader ? mapping.headerRowIndex + 1 : 0;
 
-            if (!dataRows.isEmpty()) {
-                String[] header = dataRows.get(0);
-                boolean matchesHeader = false;
-                for (int i = 0; i < header.length; i++) {
-                    String h = header[i].trim().toLowerCase().replaceAll("[^a-z0-9]", "");
-                    if (h.contains("roll") || h.contains("reg") || h.contains("studentid")) {
-                        rollCol = i;
-                        matchesHeader = true;
-                    } else if (h.equals("name") || h.contains("studentname") || h.equals("firstname")) {
-                        nameCol = i;
-                        matchesHeader = true;
-                    } else if (h.contains("mail")) {
-                        emailCol = i;
-                    } else if (h.contains("branch")) {
-                        branchCol = i;
-                        matchesHeader = true;
-                    } else if (h.contains("dept") || h.contains("department")) {
-                        deptCol = i;
-                        matchesHeader = true;
-                    } else if (h.contains("sem")) {
-                        semCol = i;
-                        matchesHeader = true;
-                    } else if (h.contains("examtype") || h.equals("type")) {
-                        examTypeCol = i;
-                        matchesHeader = true;
-                    } else if (h.contains("year") || h.contains("batch")) {
-                        acadCol = i;
-                    } else if (h.contains("prog")) {
-                        progCol = i;
-                    } else if (h.contains("subcode") || h.contains("subjectcode") || h.contains("coursecode")) {
-                        subjCodeCol = i;
-                        matchesHeader = true;
-                    } else if (h.contains("subject") || h.contains("course") || h.contains("elective") || h.contains("paper")) {
-                        subjNameCol = i;
-                        matchesHeader = true;
-                    }
-                }
-                if (matchesHeader) {
-                    hasHeader = true;
-                }
+            // If no header was found, avoid picking a blank leading column or serial column as Register No
+            if (!mapping.hasHeader) {
+                mapping.rollCol = inferFirstNonEmptyColumn(dataRows);
             }
 
-            int startIndex = hasHeader ? 1 : 0;
+            Set<String> seenRollsInFile = new HashSet<>();
+
             for (int r = startIndex; r < dataRows.size(); r++) {
                 String[] tokens = dataRows.get(r);
                 if (tokens.length == 0) continue;
 
-                String roll = (rollCol < tokens.length) ? tokens[rollCol].trim().toUpperCase() : "";
-                if (roll.isEmpty()) continue;
+                String roll = (mapping.rollCol >= 0 && mapping.rollCol < tokens.length)
+                        ? tokens[mapping.rollCol].trim().toUpperCase()
+                        : "";
+                if (roll.isEmpty() || isSkippableHeaderOrFooter(roll)) continue;
 
-                // Skip header row if somehow repeated
-                String lowerRoll = roll.toLowerCase();
-                if (lowerRoll.contains("roll") || lowerRoll.contains("register") || lowerRoll.equals("regno") || lowerRoll.equals("id") || lowerRoll.equals("rollnumber") || lowerRoll.equals("student_id")) {
-                    continue;
-                }
-
-                // Check duplicate roll number
-                if (studentRepository.existsByRollNumber(roll)) {
+                // Prevent duplicate roll numbers both inside the file and against DB
+                if (!seenRollsInFile.add(roll) || studentRepository.existsByRollNumber(roll)) {
                     skippedDuplicates++;
                     continue;
                 }
@@ -225,7 +168,7 @@ public class StudentController {
                 String firstName = "";
                 String lastName = "";
                 String email = null;
-                String department = "Computer Science";
+                String department = null;
                 Integer semester = 5;
                 String branchCode = null;
                 String examType = "Regular";
@@ -234,105 +177,103 @@ public class StudentController {
                 String subjectCode = null;
                 String subjectName = null;
 
-                if (hasHeader) {
-                    if (nameCol >= 0 && nameCol < tokens.length && !tokens[nameCol].isBlank()) {
-                        String[] nameParts = tokens[nameCol].trim().split("\\s+", 2);
+                if (mapping.hasHeader) {
+                    if (mapping.nameCol >= 0 && mapping.nameCol < tokens.length && !tokens[mapping.nameCol].isBlank()) {
+                        String[] nameParts = tokens[mapping.nameCol].trim().split("\\s+", 2);
                         firstName = nameParts[0];
                         if (nameParts.length > 1) lastName = nameParts[1];
                     }
-                    if (emailCol >= 0 && emailCol < tokens.length && !tokens[emailCol].isBlank() && tokens[emailCol].contains("@")) {
-                        email = tokens[emailCol].trim();
+                    if (mapping.emailCol >= 0 && mapping.emailCol < tokens.length && tokens[mapping.emailCol].contains("@")) {
+                        email = tokens[mapping.emailCol].trim();
                     }
-                    if (deptCol >= 0 && deptCol < tokens.length && !tokens[deptCol].isBlank()) {
-                        department = tokens[deptCol].trim();
+                    if (mapping.deptCol >= 0 && mapping.deptCol < tokens.length && !tokens[mapping.deptCol].isBlank()) {
+                        department = tokens[mapping.deptCol].trim();
                     }
-                    if (branchCol >= 0 && branchCol < tokens.length && !tokens[branchCol].isBlank()) {
-                        branchCode = tokens[branchCol].trim().toUpperCase();
-                        if (deptCol < 0) department = branchCode;
+                    if (mapping.branchCol >= 0 && mapping.branchCol < tokens.length && !tokens[mapping.branchCol].isBlank()) {
+                        branchCode = tokens[mapping.branchCol].trim().toUpperCase();
                     }
-                    if (semCol >= 0 && semCol < tokens.length && !tokens[semCol].isBlank()) {
-                        try {
-                            semester = Integer.parseInt(tokens[semCol].replaceAll("[^0-9]", ""));
-                        } catch (Exception ignored) {}
+                    if (mapping.semCol >= 0 && mapping.semCol < tokens.length && !tokens[mapping.semCol].isBlank()) {
+                        Integer parsedSem = parseSemester(tokens[mapping.semCol]);
+                        if (parsedSem != null) semester = parsedSem;
                     }
-                    if (examTypeCol >= 0 && examTypeCol < tokens.length && !tokens[examTypeCol].isBlank()) {
-                        examType = tokens[examTypeCol].trim();
+                    if (mapping.examTypeCol >= 0 && mapping.examTypeCol < tokens.length && !tokens[mapping.examTypeCol].isBlank()) {
+                        examType = tokens[mapping.examTypeCol].trim();
                     }
-                    if (acadCol >= 0 && acadCol < tokens.length && !tokens[acadCol].isBlank()) {
-                        academicYear = tokens[acadCol].trim();
+                    if (mapping.acadCol >= 0 && mapping.acadCol < tokens.length && !tokens[mapping.acadCol].isBlank()) {
+                        academicYear = tokens[mapping.acadCol].trim();
                     }
-                    if (progCol >= 0 && progCol < tokens.length && !tokens[progCol].isBlank()) {
-                        program = tokens[progCol].trim();
+                    if (mapping.progCol >= 0 && mapping.progCol < tokens.length && !tokens[mapping.progCol].isBlank()) {
+                        program = tokens[mapping.progCol].trim();
                     }
-                    if (subjCodeCol >= 0 && subjCodeCol < tokens.length && !tokens[subjCodeCol].isBlank()) {
-                        subjectCode = tokens[subjCodeCol].trim();
+                    if (mapping.subjCodeCol >= 0 && mapping.subjCodeCol < tokens.length && !tokens[mapping.subjCodeCol].isBlank()) {
+                        subjectCode = tokens[mapping.subjCodeCol].trim();
                     }
-                    if (subjNameCol >= 0 && subjNameCol < tokens.length && !tokens[subjNameCol].isBlank()) {
-                        subjectName = tokens[subjNameCol].trim();
+                    if (mapping.subjNameCol >= 0 && mapping.subjNameCol < tokens.length && !tokens[mapping.subjNameCol].isBlank()) {
+                        subjectName = tokens[mapping.subjNameCol].trim();
                     }
                 } else {
-                    // Positional fallback: check if 2nd token looks like Semester (e.g., 1..8) -> 5-column format: registerNo, semester, branchCode, department, examType
-                    boolean fiveColFormat = tokens.length >= 4 && tokens[1].trim().matches("^[1-8]$");
-                    if (fiveColFormat) {
-                        try {
-                            semester = Integer.parseInt(tokens[1].trim());
-                        } catch (Exception ignored) {}
-                        if (!tokens[2].isBlank()) branchCode = tokens[2].trim().toUpperCase();
-                        if (!tokens[3].isBlank()) department = tokens[3].trim();
-                        if (tokens.length >= 5 && !tokens[4].isBlank()) examType = tokens[4].trim();
+                    int base = mapping.rollCol;
+                    // Check for 5-column headerless format: registerNo, semester, branchCode, department, examType
+                    Integer secondAsSem = (base + 1 < tokens.length) ? parseSemester(tokens[base + 1]) : null;
+                    if (base + 3 < tokens.length && secondAsSem != null) {
+                        semester = secondAsSem;
+                        if (!tokens[base + 2].isBlank()) branchCode = tokens[base + 2].trim().toUpperCase();
+                        if (!tokens[base + 3].isBlank()) department = tokens[base + 3].trim();
+                        if (base + 4 < tokens.length && !tokens[base + 4].isBlank()) examType = tokens[base + 4].trim();
                     } else {
-                        if (tokens.length >= 2 && !tokens[1].isBlank()) {
-                            String[] nameParts = tokens[1].trim().split("\\s+", 2);
+                        if (base + 1 < tokens.length && !tokens[base + 1].isBlank()) {
+                            String[] nameParts = tokens[base + 1].trim().split("\\s+", 2);
                             firstName = nameParts[0];
                             if (nameParts.length > 1) lastName = nameParts[1];
                         }
-                        if (tokens.length >= 3 && !tokens[2].isBlank()) {
-                            if (tokens[2].contains("@")) {
-                                email = tokens[2];
+                        if (base + 2 < tokens.length && !tokens[base + 2].isBlank()) {
+                            if (tokens[base + 2].contains("@")) {
+                                email = tokens[base + 2];
                             } else if (lastName.isEmpty()) {
-                                lastName = tokens[2];
+                                lastName = tokens[base + 2];
                             } else {
-                                department = tokens[2];
+                                department = tokens[base + 2];
                             }
                         }
-                        if (tokens.length >= 4 && !tokens[3].isBlank()) {
-                            if (tokens[3].contains("@")) {
-                                email = tokens[3];
+                        if (base + 3 < tokens.length && !tokens[base + 3].isBlank()) {
+                            if (tokens[base + 3].contains("@")) {
+                                email = tokens[base + 3];
                             } else {
-                                department = tokens[3];
+                                department = tokens[base + 3];
                             }
                         }
-                        if (tokens.length >= 5 && !tokens[4].isBlank()) {
-                            department = tokens[4];
+                        if (base + 4 < tokens.length && !tokens[base + 4].isBlank()) {
+                            department = tokens[base + 4];
                         }
-                        if (tokens.length >= 6 && !tokens[5].isBlank()) {
-                            try {
-                                semester = Integer.parseInt(tokens[5].replaceAll("[^0-9]", ""));
-                            } catch (Exception ignored) {}
+                        if (base + 5 < tokens.length && !tokens[base + 5].isBlank()) {
+                            Integer parsedSem = parseSemester(tokens[base + 5]);
+                            if (parsedSem != null) semester = parsedSem;
                         }
-                        if (tokens.length >= 7 && !tokens[6].isBlank()) {
-                            academicYear = tokens[6];
+                        if (base + 6 < tokens.length && !tokens[base + 6].isBlank()) {
+                            academicYear = tokens[base + 6];
                         }
-                        if (tokens.length >= 8 && !tokens[7].isBlank()) {
-                            program = tokens[7];
+                        if (base + 7 < tokens.length && !tokens[base + 7].isBlank()) {
+                            program = tokens[base + 7];
                         }
-                        if (tokens.length >= 9 && !tokens[8].isBlank()) {
-                            subjectCode = tokens[8].trim();
+                        if (base + 8 < tokens.length && !tokens[base + 8].isBlank()) {
+                            subjectCode = tokens[base + 8].trim();
                         }
-                        if (tokens.length >= 10 && !tokens[9].isBlank()) {
-                            subjectName = tokens[9].trim();
+                        if (base + 9 < tokens.length && !tokens[base + 9].isBlank()) {
+                            subjectName = tokens[base + 9].trim();
                         }
                     }
                 }
 
-                // If subjectName was provided without subjectCode, or vice versa:
+                if (department == null || department.isBlank()) {
+                    department = (branchCode != null && !branchCode.isBlank()) ? branchCode : "General";
+                }
+
                 if (subjectCode != null && subjectName == null) {
                     subjectName = subjectCode;
                 } else if (subjectName != null && subjectCode == null) {
                     subjectCode = subjectName;
                 }
 
-                // Ensure unique email or set to null
                 if (email != null && (email.isBlank() || studentRepository.existsByEmail(email))) {
                     email = null;
                 }
@@ -354,6 +295,13 @@ public class StudentController {
                         .build());
             }
 
+            if (studentsToSave.isEmpty() && skippedDuplicates == 0) {
+                return ResponseEntity.badRequest().body(Map.of(
+                        "success", false,
+                        "message", "No valid student rows were found. Ensure the sheet has Register No, Semester, Branch Code, Department, and Exam Type columns."
+                ));
+            }
+
             if (!studentsToSave.isEmpty()) {
                 studentRepository.saveAll(studentsToSave);
             }
@@ -364,7 +312,7 @@ public class StudentController {
                     "success", true,
                     "importedCount", studentsToSave.size(),
                     "skippedDuplicates", skippedDuplicates,
-                    "message", String.format("Successfully imported %d students (%d duplicate/existing roll numbers skipped).",
+                    "message", String.format("Successfully imported %d students (%d duplicate/existing register numbers skipped).",
                             studentsToSave.size(), skippedDuplicates)
             ));
 
@@ -375,5 +323,238 @@ public class StudentController {
                     "message", "Failed to parse file: " + e.getMessage()
             ));
         }
+    }
+
+    private List<String[]> parseExcelRows(MultipartFile file) throws Exception {
+        List<String[]> rows = new ArrayList<>();
+        try (Workbook workbook = WorkbookFactory.create(file.getInputStream())) {
+            FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+            DataFormatter formatter = new DataFormatter();
+
+            for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
+                Sheet sheet = workbook.getSheetAt(s);
+                if (sheet == null) continue;
+
+                List<String[]> sheetRows = new ArrayList<>();
+                for (Row row : sheet) {
+                    if (row == null) continue;
+                    int lastCol = Math.max(row.getLastCellNum(), 10);
+                    String[] tokens = new String[lastCol];
+                    boolean hasData = false;
+                    for (int cn = 0; cn < lastCol; cn++) {
+                        Cell cell = row.getCell(cn, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
+                        tokens[cn] = extractCellText(cell, formatter, evaluator);
+                        if (!tokens[cn].isEmpty()) hasData = true;
+                    }
+                    if (hasData) {
+                        sheetRows.add(tokens);
+                    }
+                }
+                if (!sheetRows.isEmpty()) {
+                    rows = sheetRows;
+                    break;
+                }
+            }
+        }
+        return rows;
+    }
+
+    private String extractCellText(Cell cell, DataFormatter formatter, FormulaEvaluator evaluator) {
+        if (cell == null) return "";
+        try {
+            CellType type = cell.getCellType();
+            if (type == CellType.FORMULA) {
+                CellValue evaluated = evaluator.evaluate(cell);
+                if (evaluated == null) return "";
+                return switch (evaluated.getCellType()) {
+                    case STRING -> evaluated.getStringValue().trim();
+                    case NUMERIC -> formatNumericValue(evaluated.getNumberValue(), cell, formatter, evaluator);
+                    case BOOLEAN -> String.valueOf(evaluated.getBooleanValue());
+                    default -> "";
+                };
+            }
+            if (type == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell)) {
+                return formatNumericValue(cell.getNumericCellValue(), cell, formatter, evaluator);
+            }
+            return formatter.formatCellValue(cell, evaluator).trim();
+        } catch (Exception e) {
+            return formatter.formatCellValue(cell).trim();
+        }
+    }
+
+    private String formatNumericValue(double val, Cell cell, DataFormatter formatter, FormulaEvaluator evaluator) {
+        // Avoid scientific notation (e.g. 2.10101E+11) and trailing ".0" on register numbers/semesters
+        if (val == Math.rint(val) && !Double.isInfinite(val)) {
+            return BigDecimal.valueOf(val).stripTrailingZeros().toPlainString();
+        }
+        String formatted = formatter.formatCellValue(cell, evaluator).trim();
+        return formatted.isEmpty() ? BigDecimal.valueOf(val).stripTrailingZeros().toPlainString() : formatted;
+    }
+
+    private List<String[]> parseCsvRows(MultipartFile file) throws Exception {
+        List<String[]> rows = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(file.getInputStream(), StandardCharsets.UTF_8))) {
+            String rawLine;
+            int lineNumber = 0;
+            while ((rawLine = reader.readLine()) != null) {
+                lineNumber++;
+                String line = rawLine.trim();
+                if (lineNumber == 1 && line.startsWith("\uFEFF")) {
+                    line = line.substring(1).trim();
+                }
+                if (line.isEmpty() || line.startsWith("#")) continue;
+
+                if (line.contains(",") && line.contains("\"")) {
+                    try (CSVReader csvReader = new CSVReader(new StringReader(line))) {
+                        String[] parsed = csvReader.readNext();
+                        if (parsed != null) {
+                            for (int i = 0; i < parsed.length; i++) {
+                                parsed[i] = parsed[i].trim();
+                            }
+                            rows.add(parsed);
+                            continue;
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                String delimiter = line.contains(",") ? "," : (line.contains(";") ? ";" : "\t");
+                String[] tokens = line.split(delimiter, -1);
+                for (int i = 0; i < tokens.length; i++) {
+                    tokens[i] = tokens[i].trim().replace("\"", "");
+                }
+                rows.add(tokens);
+            }
+        }
+        return rows;
+    }
+
+    private HeaderMapping detectHeaderMapping(List<String[]> dataRows) {
+        HeaderMapping best = new HeaderMapping();
+        int maxScan = Math.min(10, dataRows.size());
+
+        for (int rowIdx = 0; rowIdx < maxScan; rowIdx++) {
+            String[] row = dataRows.get(rowIdx);
+            HeaderMapping candidate = new HeaderMapping();
+            candidate.headerRowIndex = rowIdx;
+            boolean matchedRoll = false;
+
+            for (int i = 0; i < row.length; i++) {
+                String h = row[i].trim().toLowerCase().replaceAll("[^a-z0-9]", "");
+                if (h.isEmpty()) continue;
+
+                if (h.equals("slno") || h.equals("sl") || h.equals("sno") || h.equals("srno") || h.equals("serialno") || h.equals("serial")) {
+                    candidate.serialCol = i;
+                } else if (isRegisterHeader(h)) {
+                    candidate.rollCol = i;
+                    matchedRoll = true;
+                    candidate.matchScore += 2;
+                } else if (h.equals("name") || h.contains("studentname") || h.contains("candidatename") || h.equals("fullname") || h.equals("firstname")) {
+                    candidate.nameCol = i;
+                    candidate.matchScore++;
+                } else if (h.contains("mail")) {
+                    candidate.emailCol = i;
+                    candidate.matchScore++;
+                } else if (h.equals("branchcode") || h.equals("bcode") || h.equals("deptcode") || h.equals("branch")) {
+                    candidate.branchCol = i;
+                    candidate.matchScore++;
+                } else if (h.contains("dept") || h.contains("department") || h.equals("branchname")) {
+                    candidate.deptCol = i;
+                    candidate.matchScore++;
+                } else if (h.equals("sem") || h.contains("semester") || h.equals("semno")) {
+                    candidate.semCol = i;
+                    candidate.matchScore++;
+                } else if (h.contains("examtype") || h.equals("type") || h.contains("category") || h.contains("appearance") || h.contains("regularsupply")) {
+                    candidate.examTypeCol = i;
+                    candidate.matchScore++;
+                } else if (h.contains("year") || h.contains("batch")) {
+                    candidate.acadCol = i;
+                    candidate.matchScore++;
+                } else if (h.contains("program") || h.equals("prog") || h.equals("degree")) {
+                    candidate.progCol = i;
+                    candidate.matchScore++;
+                } else if (h.contains("subcode") || h.contains("subjectcode") || h.contains("coursecode") || h.contains("papercode")) {
+                    candidate.subjCodeCol = i;
+                    candidate.matchScore++;
+                } else if (h.contains("subject") || h.contains("course") || h.contains("elective") || h.contains("paper")) {
+                    candidate.subjNameCol = i;
+                    candidate.matchScore++;
+                }
+            }
+
+            // Require at least 2 column matches (or a clear register header on row 0) to treat as a header row
+            boolean validHeader = candidate.matchScore >= 2 || (matchedRoll && rowIdx == 0);
+            if (validHeader && candidate.matchScore > best.matchScore) {
+                candidate.hasHeader = true;
+                best = candidate;
+            }
+        }
+
+        if (best.hasHeader && best.rollCol == 0 && best.serialCol == 0) {
+            best.rollCol = 1;
+        }
+        return best;
+    }
+
+    private boolean isRegisterHeader(String h) {
+        if (h.contains("regular")) return false;
+        return h.contains("roll")
+                || h.contains("register")
+                || h.equals("regno")
+                || h.equals("regnum")
+                || h.equals("reg")
+                || h.startsWith("regno")
+                || h.equals("usn")
+                || h.equals("htno")
+                || h.contains("hallticket")
+                || h.contains("studentid")
+                || h.contains("candidateid")
+                || h.contains("enroll");
+    }
+
+    private int inferFirstNonEmptyColumn(List<String[]> dataRows) {
+        for (String[] row : dataRows) {
+            for (int i = 0; i < row.length; i++) {
+                if (!row[i].isBlank()) return i;
+            }
+        }
+        return 0;
+    }
+
+    private boolean isSkippableHeaderOrFooter(String roll) {
+        String lower = roll.toLowerCase().replaceAll("[^a-z0-9]", "");
+        return lower.equals("roll")
+                || lower.equals("rollno")
+                || lower.equals("rollnumber")
+                || lower.equals("registerno")
+                || lower.equals("registernumber")
+                || lower.equals("regno")
+                || lower.equals("studentid")
+                || lower.equals("id")
+                || lower.startsWith("total")
+                || lower.startsWith("note")
+                || lower.startsWith("signature");
+    }
+
+    private Integer parseSemester(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String digits = raw.replaceAll("[^0-9]", "");
+        if (!digits.isEmpty()) {
+            try {
+                int val = Integer.parseInt(digits);
+                if (val >= 1 && val <= 12) return val;
+            } catch (NumberFormatException ignored) {}
+        }
+        return switch (raw.trim().toUpperCase()) {
+            case "I" -> 1;
+            case "II" -> 2;
+            case "III" -> 3;
+            case "IV" -> 4;
+            case "V" -> 5;
+            case "VI" -> 6;
+            case "VII" -> 7;
+            case "VIII" -> 8;
+            default -> null;
+        };
     }
 }
