@@ -1,43 +1,160 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Monitor, Clock, Calendar, MapPin, Users, Search, Maximize2, Minimize2, ArrowLeft, RefreshCw, BookOpen } from 'lucide-react'
+import {
+  Monitor,
+  Clock,
+  Calendar,
+  MapPin,
+  Users,
+  Search,
+  Maximize2,
+  Minimize2,
+  ArrowLeft,
+  RefreshCw,
+  Printer,
+  Table2,
+  LayoutGrid,
+} from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { examsApi } from '../api/exams'
 
 /**
+ * Parse a register number so cohort years & lateral prefixes sort cleanly
+ * (e.g., VJC19CS067 -> VJC22CS012 -> VJC23CS003 -> LVJC23CS190).
+ */
+function parseRegSortKey(roll) {
+  const s = (roll || '').trim().toUpperCase()
+  const cohortMatch = s.match(/^(L?)([A-Z]+)(\d{2})([A-Z]+)(\d+)$/)
+  if (cohortMatch) {
+    return {
+      isCohort: true,
+      lateral: cohortMatch[1] ? 1 : 0,
+      college: cohortMatch[2],
+      year: parseInt(cohortMatch[3], 10),
+      branch: cohortMatch[4],
+      num: parseInt(cohortMatch[5], 10),
+      raw: s,
+    }
+  }
+  return { isCohort: false, raw: s }
+}
+
+function compareRegisterNumbers(a, b) {
+  const ka = parseRegSortKey(a)
+  const kb = parseRegSortKey(b)
+  if (ka.isCohort && kb.isCohort) {
+    if (ka.year !== kb.year) return ka.year - kb.year
+    if (ka.lateral !== kb.lateral) return ka.lateral - kb.lateral
+    if (ka.college !== kb.college) return ka.college.localeCompare(kb.college)
+    if (ka.branch !== kb.branch) return ka.branch.localeCompare(kb.branch)
+    if (ka.num !== kb.num) return ka.num - kb.num
+  }
+  return ka.raw.localeCompare(kb.raw, undefined, { numeric: true, sensitivity: 'base' })
+}
+
+/**
+ * Compress consecutive register numbers (run >= 3 becomes START - END; length 2 stays A, B).
+ * Matches official university seating arrangement sheet formatting.
+ */
+function formatRegisterRanges(rolls) {
+  if (!rolls || rolls.length === 0) return '—'
+  const sorted = [...new Set(rolls.map((r) => (r || '').trim().toUpperCase()).filter(Boolean))].sort(
+    compareRegisterNumbers
+  )
+
+  const splitTrailingDigits = (val) => {
+    const m = val.match(/^(.*?)(\d+)$/)
+    if (!m) return null
+    return { prefix: m[1], digits: m[2], num: parseInt(m[2], 10), width: m[2].length, raw: val }
+  }
+
+  const parts = []
+  let i = 0
+  while (i < sorted.length) {
+    const startItem = splitTrailingDigits(sorted[i])
+    if (!startItem) {
+      parts.push(sorted[i])
+      i++
+      continue
+    }
+
+    let j = i
+    while (j + 1 < sorted.length) {
+      const curr = splitTrailingDigits(sorted[j])
+      const next = splitTrailingDigits(sorted[j + 1])
+      if (
+        curr &&
+        next &&
+        curr.prefix === next.prefix &&
+        curr.width === next.width &&
+        next.num === curr.num + 1
+      ) {
+        j++
+      } else {
+        break
+      }
+    }
+
+    const runLen = j - i + 1
+    if (runLen >= 3) {
+      parts.push(`${sorted[i]} - ${sorted[j]}`)
+    } else if (runLen === 2) {
+      parts.push(sorted[i], sorted[j])
+    } else {
+      parts.push(sorted[i])
+    }
+    i = j + 1
+  }
+
+  return parts.join(', ')
+}
+
+function formatDateDMY(dateStr) {
+  if (!dateStr) return '—'
+  const parts = String(dateStr).split('-')
+  if (parts.length === 3) return `${parts[2]}-${parts[1]}-${parts[0]}`
+  return String(dateStr)
+}
+
+function getSessionLabel(startTime) {
+  if (!startTime) return 'FN'
+  const hour = parseInt(String(startTime).split(':')[0], 10)
+  if (!Number.isNaN(hour) && hour >= 12) return 'AN'
+  return 'FN'
+}
+
+/**
  * DigitalNoticeBoardPage - Module 9: User Feedback & Display Module
  *
- * Designed specifically for large monitors, TV kiosks, and projection screens
- * in the university examination entrance lobby.
- *
- * Shows real-time hall assignments, roll number ranges, subjects, and schedules.
+ * Renders the official "MAIN SEATING ARRANGEMENT" (Class Room | Branch | Register Number)
+ * table with compressed consecutive register number ranges, print support, quick search,
+ * and optional Hall Cards view.
  */
 export default function DigitalNoticeBoardPage() {
   const [currentTime, setCurrentTime] = useState(new Date())
   const [exams, setExams] = useState([])
   const [selectedExamId, setSelectedExamId] = useState('')
-  const [hallSummaries, setHallSummaries] = useState([])
+  const [hallArrangements, setHallArrangements] = useState([])
   const [searchQuery, setSearchQuery] = useState('')
+  const [displayMode, setDisplayMode] = useState('table') // 'table' | 'cards'
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [planLoading, setPlanLoading] = useState(false)
   const [error, setError] = useState(null)
 
-  // Live clock
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000)
     return () => clearInterval(timer)
   }, [])
 
-  // Keep fullscreen icon synced if user exits via Esc
   useEffect(() => {
     const onFullscreenChange = () => setIsFullscreen(!!document.fullscreenElement)
     document.addEventListener('fullscreenchange', onFullscreenChange)
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
   }, [])
 
-  const loadExamPlan = useCallback(async (examId) => {
+  const loadExamPlan = useCallback(async (examId, fallbackExam = null) => {
     if (!examId) {
-      setHallSummaries([])
+      setHallArrangements([])
       return
     }
     setPlanLoading(true)
@@ -45,113 +162,146 @@ export default function DigitalNoticeBoardPage() {
       const planRes = await examsApi.getSeatingPlan(examId)
       const assignments = planRes.data?.assignments || []
 
-      // Group assignments by Classroom
-      const map = new Map()
+      // Group by Classroom -> Branch
+      const roomMap = new Map()
+
       assignments.forEach((a) => {
         const room = a.roomNumber || a.classroom?.roomNumber || 'Unknown'
         const building = a.building || a.classroom?.building || 'Main Block'
         const floor = a.floor ?? a.classroom?.floor ?? 0
-        const rollNumber = a.rollNumber || a.student?.rollNumber || ''
+        const rollNumber = (a.rollNumber || a.student?.rollNumber || '').trim().toUpperCase()
         const studentName =
           a.studentName ||
           [a.student?.firstName, a.student?.lastName].filter(Boolean).join(' ') ||
-          'Candidate'
+          rollNumber
         const department = a.department || a.student?.department || ''
+        const semester = a.semester ?? a.student?.semester ?? fallbackExam?.semester ?? null
+        const branchCode = a.branchCode || a.student?.branchCode || ''
         const subjectCode = a.subjectCode || a.student?.subjectCode || ''
         const subjectName = a.subjectName || a.student?.subjectName || ''
+        const examType = a.examType || a.student?.examType || ''
+        const seatLabel = a.seatLabel || `R${a.row + 1}-C${a.col + 1}`
 
-        if (!map.has(room)) {
-          map.set(room, {
+        const semPrefix = semester ? `S${semester}` : ''
+        const branchCore = branchCode || department || 'General'
+        const branchHead = semPrefix ? `${semPrefix} - ${branchCore}` : branchCore
+        const branchLabel = subjectCode ? `${branchHead} (${subjectCode})` : branchHead
+
+        if (!roomMap.has(room)) {
+          roomMap.set(room, {
             roomNumber: room,
             building,
             floor,
+            totalCandidates: 0,
             students: [],
-            departments: new Set(),
-            subjects: new Set(),
+            branchesMap: new Map(),
           })
         }
-        const entry = map.get(room)
-        entry.students.push({
+
+        const roomEntry = roomMap.get(room)
+        roomEntry.totalCandidates += 1
+        roomEntry.students.push({
           rollNumber,
           studentName,
           department,
-          seatLabel: a.seatLabel || `R${a.row + 1}-C${a.col + 1}`,
+          branchLabel,
           subjectCode,
           subjectName,
+          examType,
+          seatLabel,
         })
-        if (department) entry.departments.add(department)
-        if (subjectCode || subjectName) {
-          const subjLabel =
-            subjectCode && subjectName && subjectCode !== subjectName
-              ? `${subjectCode} (${subjectName})`
-              : subjectCode || subjectName
-          entry.subjects.add(subjLabel)
+
+        if (!roomEntry.branchesMap.has(branchLabel)) {
+          roomEntry.branchesMap.set(branchLabel, {
+            branchLabel,
+            department,
+            subjectCode,
+            subjectName,
+            rolls: [],
+            students: [],
+          })
         }
+        const branchEntry = roomEntry.branchesMap.get(branchLabel)
+        if (rollNumber) branchEntry.rolls.push(rollNumber)
+        branchEntry.students.push({ rollNumber, studentName, seatLabel })
       })
 
-      // Calculate roll number ranges per hall
-      const summaries = Array.from(map.values())
+      const arranged = Array.from(roomMap.values())
         .map((entry) => {
-          entry.students.sort((s1, s2) =>
-            (s1.rollNumber || '').localeCompare(s2.rollNumber || '', undefined, {
-              numeric: true,
-              sensitivity: 'base',
-            })
+          const sortedStudents = [...entry.students].sort((s1, s2) =>
+            compareRegisterNumbers(s1.rollNumber, s2.rollNumber)
           )
-          const firstRoll = entry.students[0]?.rollNumber || '—'
-          const lastRoll = entry.students[entry.students.length - 1]?.rollNumber || '—'
+          const firstRoll = sortedStudents[0]?.rollNumber || '—'
+          const lastRoll = sortedStudents[sortedStudents.length - 1]?.rollNumber || '—'
+
+          const branches = Array.from(entry.branchesMap.values())
+            .map((b) => ({
+              branchLabel: b.branchLabel,
+              department: b.department,
+              subjectCode: b.subjectCode,
+              subjectName: b.subjectName,
+              registerRanges: formatRegisterRanges(b.rolls),
+              count: b.rolls.length,
+              students: b.students,
+            }))
+            .sort((b1, b2) =>
+              b1.branchLabel.localeCompare(b2.branchLabel, undefined, { numeric: true })
+            )
+
           return {
             roomNumber: entry.roomNumber,
             building: entry.building,
             floor: entry.floor,
-            departments: Array.from(entry.departments).join(', '),
-            subjects: Array.from(entry.subjects).join(', '),
+            totalCandidates: entry.totalCandidates,
             rollRange: firstRoll === lastRoll ? firstRoll : `${firstRoll} → ${lastRoll}`,
-            totalCandidates: entry.students.length,
-            students: entry.students,
+            branches,
+            students: sortedStudents,
           }
         })
-        .sort((h1, h2) =>
-          h1.roomNumber.localeCompare(h2.roomNumber, undefined, {
+        .sort((r1, r2) =>
+          r1.roomNumber.localeCompare(r2.roomNumber, undefined, {
             numeric: true,
             sensitivity: 'base',
           })
         )
 
-      setHallSummaries(summaries)
+      setHallArrangements(arranged)
     } catch {
-      setHallSummaries([])
+      setHallArrangements([])
     } finally {
       setPlanLoading(false)
     }
   }, [])
 
-  const loadData = useCallback(async (preferredExamId = null) => {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await examsApi.getAll()
-      const examList = res.data || []
-      setExams(examList)
+  const loadData = useCallback(
+    async (preferredExamId = null) => {
+      setLoading(true)
+      setError(null)
+      try {
+        const res = await examsApi.getAll()
+        const examList = res.data || []
+        setExams(examList)
 
-      if (examList.length > 0) {
-        const targetExam =
-          (preferredExamId && examList.find((e) => String(e.id) === String(preferredExamId))) ||
-          examList.find((e) => ['SEATING_GENERATED', 'PUBLISHED'].includes(e.status)) ||
-          examList[0]
-        setSelectedExamId(String(targetExam.id))
-        await loadExamPlan(targetExam.id)
-      } else {
-        setSelectedExamId('')
-        setHallSummaries([])
+        if (examList.length > 0) {
+          const targetExam =
+            (preferredExamId && examList.find((e) => String(e.id) === String(preferredExamId))) ||
+            examList.find((e) => ['SEATING_GENERATED', 'PUBLISHED'].includes(e.status)) ||
+            examList[0]
+          setSelectedExamId(String(targetExam.id))
+          await loadExamPlan(targetExam.id, targetExam)
+        } else {
+          setSelectedExamId('')
+          setHallArrangements([])
+        }
+      } catch (err) {
+        console.error('Failed to load exams', err)
+        setError('Unable to reach the server to fetch notice board data.')
+      } finally {
+        setLoading(false)
       }
-    } catch (err) {
-      console.error('Failed to load exams', err)
-      setError('Unable to reach the server to fetch notice board data.')
-    } finally {
-      setLoading(false)
-    }
-  }, [loadExamPlan])
+    },
+    [loadExamPlan]
+  )
 
   useEffect(() => {
     loadData()
@@ -159,7 +309,8 @@ export default function DigitalNoticeBoardPage() {
 
   const handleExamChange = (examId) => {
     setSelectedExamId(examId)
-    loadExamPlan(examId)
+    const examObj = exams.find((e) => String(e.id) === String(examId))
+    loadExamPlan(examId, examObj)
   }
 
   const toggleFullscreen = () => {
@@ -175,28 +326,55 @@ export default function DigitalNoticeBoardPage() {
   const selectedExam = exams.find((e) => String(e.id) === String(selectedExamId))
   const normalizedQuery = searchQuery.trim().toLowerCase()
 
-  const filteredSummaries = hallSummaries.filter((h) => {
-    if (!normalizedQuery) return true
-    return (
-      h.roomNumber.toLowerCase().includes(normalizedQuery) ||
-      h.building.toLowerCase().includes(normalizedQuery) ||
-      h.departments.toLowerCase().includes(normalizedQuery) ||
-      h.subjects.toLowerCase().includes(normalizedQuery) ||
-      h.students.some(
-        (s) =>
-          s.rollNumber.toLowerCase().includes(normalizedQuery) ||
-          s.studentName.toLowerCase().includes(normalizedQuery)
+  const filteredHalls = hallArrangements
+    .map((hall) => {
+      if (!normalizedQuery) return hall
+      const roomMatches =
+        hall.roomNumber.toLowerCase().includes(normalizedQuery) ||
+        hall.building.toLowerCase().includes(normalizedQuery)
+      if (roomMatches) return hall
+
+      const matchingBranches = hall.branches.filter(
+        (b) =>
+          b.branchLabel.toLowerCase().includes(normalizedQuery) ||
+          b.registerRanges.toLowerCase().includes(normalizedQuery) ||
+          b.students.some(
+            (s) =>
+              s.rollNumber.toLowerCase().includes(normalizedQuery) ||
+              s.studentName.toLowerCase().includes(normalizedQuery)
+          )
       )
-    )
-  })
+      if (matchingBranches.length === 0) return null
+      return {
+        ...hall,
+        branches: matchingBranches,
+      }
+    })
+    .filter(Boolean)
+
+  // Find direct candidate matches for quick lookup banner
+  const matchedCandidates = normalizedQuery
+    ? hallArrangements.flatMap((hall) =>
+        hall.students
+          .filter(
+            (s) =>
+              s.rollNumber.toLowerCase().includes(normalizedQuery) ||
+              s.studentName.toLowerCase().includes(normalizedQuery)
+          )
+          .map((s) => ({ ...s, roomNumber: hall.roomNumber, building: hall.building }))
+      )
+    : []
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6 md:p-10 flex flex-col justify-between">
-      {/* Top Banner & Clock */}
+    <div className="min-h-screen bg-slate-950 print:bg-white text-slate-100 print:text-black p-6 md:p-10 print:p-4 flex flex-col justify-between">
       <div>
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
+        {/* Top Controls Bar (hidden when printing) */}
+        <div className="print:hidden flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
           <div className="flex items-center gap-4">
-            <Link to="/" className="p-2 bg-slate-900 border border-slate-700 hover:border-slate-500 rounded-xl text-slate-400 hover:text-white transition-colors">
+            <Link
+              to="/"
+              className="p-2 bg-slate-900 border border-slate-700 hover:border-slate-500 rounded-xl text-slate-400 hover:text-white transition-colors"
+            >
               <ArrowLeft size={20} />
             </Link>
             <div>
@@ -212,43 +390,80 @@ export default function DigitalNoticeBoardPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             {/* Live Clock */}
-            <div className="bg-slate-900/90 border border-slate-800 px-5 py-2.5 rounded-2xl flex items-center gap-4 shadow-lg">
+            <div className="bg-slate-900/90 border border-slate-800 px-4 py-2 rounded-2xl flex items-center gap-3 shadow-lg">
               <div className="text-right">
                 <p className="text-xs text-slate-400 flex items-center justify-end gap-1">
                   <Calendar size={12} />
-                  {currentTime.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                  {currentTime.toLocaleDateString(undefined, {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })}
                 </p>
-                <p className="text-xl font-bold font-mono text-primary-400 tracking-wider">
+                <p className="text-lg font-bold font-mono text-primary-400 tracking-wider">
                   {currentTime.toLocaleTimeString()}
                 </p>
               </div>
-              <Clock size={24} className="text-slate-500" />
+              <Clock size={22} className="text-slate-500" />
+            </div>
+
+            {/* View Toggle */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-1 flex items-center">
+              <button
+                onClick={() => setDisplayMode('table')}
+                className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  displayMode === 'table'
+                    ? 'bg-primary-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Table2 size={14} /> Arrangement Table
+              </button>
+              <button
+                onClick={() => setDisplayMode('cards')}
+                className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  displayMode === 'cards'
+                    ? 'bg-primary-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <LayoutGrid size={14} /> Hall Cards
+              </button>
             </div>
 
             <button
+              onClick={() => window.print()}
+              disabled={hallArrangements.length === 0}
+              className="px-3.5 py-2.5 bg-slate-900 border border-slate-800 hover:border-slate-700 disabled:opacity-40 rounded-xl text-slate-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              title="Print Official Notice Sheet"
+            >
+              <Printer size={16} /> Print Notice
+            </button>
+
+            <button
               onClick={() => loadData(selectedExamId)}
-              className="p-3 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-2xl text-slate-400 hover:text-white transition-colors"
+              className="p-2.5 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-xl text-slate-400 hover:text-white transition-colors"
               title="Refresh Notice Board"
             >
-              <RefreshCw size={20} className={loading || planLoading ? 'animate-spin' : ''} />
+              <RefreshCw size={18} className={loading || planLoading ? 'animate-spin' : ''} />
             </button>
 
             <button
               onClick={toggleFullscreen}
-              className="p-3 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-2xl text-slate-400 hover:text-white transition-colors"
+              className="p-2.5 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-xl text-slate-400 hover:text-white transition-colors"
               title="Toggle Fullscreen"
             >
-              {isFullscreen ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
+              {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
             </button>
           </div>
         </div>
 
-        {/* Filter & Active Session Header */}
-        <div className="my-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Filter & Active Session Header (hidden when printing) */}
+        <div className="print:hidden my-6 grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="md:col-span-2 flex flex-col sm:flex-row gap-3">
-            {/* Exam selector */}
             <select
               value={selectedExamId}
               onChange={(e) => handleExamChange(e.target.value)}
@@ -266,12 +481,11 @@ export default function DigitalNoticeBoardPage() {
               )}
             </select>
 
-            {/* Quick roll search */}
             <div className="relative flex-1">
               <Search size={16} className="absolute left-3 top-3 text-slate-500" />
               <input
                 type="text"
-                placeholder="Quick filter by Roll Number, Name, Subject, or Room..."
+                placeholder="Search by Register No (e.g. VJC23CS010), Branch (CS), or Room (C-207)..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="input-field pl-9 text-sm"
@@ -279,7 +493,6 @@ export default function DigitalNoticeBoardPage() {
             </div>
           </div>
 
-          {/* Exam time badge */}
           {selectedExam && (
             <div className="bg-primary-950/40 border border-primary-500/30 rounded-xl px-4 py-2.5 flex items-center justify-between">
               <div>
@@ -293,7 +506,32 @@ export default function DigitalNoticeBoardPage() {
           )}
         </div>
 
-        {/* Notice Board Cards */}
+        {/* Direct Register Number Search Match Banner */}
+        {normalizedQuery && matchedCandidates.length > 0 && (
+          <div className="print:hidden mb-5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-emerald-400 mb-2">
+              Direct Candidate Match ({matchedCandidates.length})
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {matchedCandidates.slice(0, 6).map((c) => (
+                <div
+                  key={`${c.roomNumber}-${c.rollNumber}`}
+                  className="bg-slate-900/80 border border-emerald-500/20 rounded-lg px-3 py-2 flex items-center justify-between text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-white">{c.rollNumber}</span>
+                    <span className="text-slate-400 ml-2">{c.branchLabel}</span>
+                  </div>
+                  <span className="font-mono font-bold text-emerald-400">
+                    {c.roomNumber} ({c.seatLabel})
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Notice Board Body */}
         {error ? (
           <div className="card text-center py-16 border-dashed border-red-800/60">
             <Monitor size={40} className="mx-auto text-red-400 mb-3" />
@@ -312,123 +550,157 @@ export default function DigitalNoticeBoardPage() {
               Create an exam and generate seating on the Exams page to publish it here.
             </p>
           </div>
-        ) : hallSummaries.length === 0 ? (
+        ) : hallArrangements.length === 0 ? (
           <div className="card text-center py-16 border-dashed border-slate-800">
             <Monitor size={40} className="mx-auto text-slate-600 mb-3" />
             <p className="text-lg font-bold text-slate-300">No Seating Allocated Yet</p>
             <p className="text-xs text-slate-500 mt-1">
               Run the CSP seating engine on the Exams page for{' '}
-              <span className="text-slate-300 font-semibold">{selectedExam?.subjectName || 'this exam'}</span>{' '}
+              <span className="text-slate-300 font-semibold">
+                {selectedExam?.subjectName || 'this exam'}
+              </span>{' '}
               to publish the allocation to this board.
             </p>
           </div>
-        ) : filteredSummaries.length === 0 ? (
+        ) : filteredHalls.length === 0 ? (
           <div className="card text-center py-16 border-dashed border-slate-800">
             <Search size={36} className="mx-auto text-slate-600 mb-3" />
             <p className="text-lg font-bold text-slate-300">No Matching Halls or Candidates</p>
             <p className="text-xs text-slate-500 mt-1">
-              No room, department, subject, or roll number matched "{searchQuery}".
+              No room, branch, or register number matched &quot;{searchQuery}&quot;.
             </p>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredSummaries.map((hall) => {
-              const matchedStudents = normalizedQuery
-                ? hall.students.filter(
-                    (s) =>
-                      s.rollNumber.toLowerCase().includes(normalizedQuery) ||
-                      s.studentName.toLowerCase().includes(normalizedQuery)
-                  )
-                : []
+        ) : displayMode === 'table' ? (
+          /* Official PDF-Style MAIN SEATING ARRANGEMENT Table */
+          <div className="bg-slate-900/90 print:bg-white border border-slate-700 print:border-none rounded-2xl print:rounded-none p-5 md:p-8 print:p-0 shadow-2xl print:shadow-none">
+            {/* Arrangement Title Header */}
+            <div className="text-center mb-4">
+              <p className="text-xs md:text-sm font-semibold text-slate-400 print:text-black uppercase tracking-wider">
+                {selectedExam?.subjectCode} — {selectedExam?.subjectName}
+              </p>
+              <h2 className="text-xl md:text-2xl font-extrabold text-white print:text-black tracking-wide uppercase mt-1">
+                MAIN SEATING ARRANGEMENT
+              </h2>
+            </div>
 
-              return (
-                <div
-                  key={hall.roomNumber}
-                  className="card border-slate-800 bg-slate-900/90 shadow-2xl relative overflow-hidden flex flex-col justify-between hover:border-primary-500/50 transition-all duration-200"
-                >
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-primary-500 to-indigo-500" />
+            {/* Date & Session Bar */}
+            <div className="flex items-center justify-between text-xs md:text-sm font-bold text-slate-200 print:text-black mb-2 px-1">
+              <span>Date : {formatDateDMY(selectedExam?.examDate)}</span>
+              <span>
+                Session : {getSessionLabel(selectedExam?.startTime)} (
+                {formatTime(selectedExam?.startTime)} - {formatTime(selectedExam?.endTime)})
+              </span>
+            </div>
 
-                  <div>
-                    {/* Hall Title & Floor */}
-                    <div className="flex items-center justify-between mb-4">
-                      <div className="flex items-center gap-2">
-                        <div className="w-10 h-10 rounded-xl bg-primary-600/20 border border-primary-500/40 flex items-center justify-center text-primary-400 font-bold">
-                          <MapPin size={20} />
-                        </div>
-                        <div>
-                          <h2 className="text-2xl font-black text-white">{hall.roomNumber}</h2>
-                          <p className="text-xs text-slate-400">{hall.building} • Floor {hall.floor}</p>
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold px-2.5 py-1 bg-slate-800 rounded-lg text-slate-300 flex items-center gap-1.5">
-                        <Users size={12} className="text-primary-400" />
-                        {hall.totalCandidates} Seats
-                      </span>
-                    </div>
-
-                    {/* Roll Range Callout */}
-                    <div className="bg-slate-950/80 border border-slate-800/80 rounded-xl p-4 my-3 text-center">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                        Roll Number Range
-                      </span>
-                      <p className="text-lg font-mono font-extrabold text-primary-400 tracking-wide mt-1">
-                        {hall.rollRange}
-                      </p>
-                    </div>
-
-                    {/* Quick Match Highlight when filtering by roll/name */}
-                    {matchedStudents.length > 0 && (
-                      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 my-3 space-y-1">
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                          Matched Candidate{matchedStudents.length > 1 ? 's' : ''}
-                        </span>
-                        {matchedStudents.slice(0, 4).map((s) => (
-                          <p key={s.rollNumber} className="text-xs font-mono text-emerald-200 flex justify-between gap-2">
-                            <span className="truncate">{s.rollNumber} • {s.studentName}</span>
-                            <span className="font-bold text-emerald-400 shrink-0">{s.seatLabel}</span>
-                          </p>
-                        ))}
-                        {matchedStudents.length > 4 && (
-                          <p className="text-[11px] text-emerald-400/80">
-                            +{matchedStudents.length - 4} more in this hall
-                          </p>
+            {/* 3-Column Arrangement Table */}
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse border-2 border-slate-600 print:border-black text-sm">
+                <thead>
+                  <tr className="bg-slate-800 print:bg-gray-100 text-slate-100 print:text-black">
+                    <th className="border border-slate-600 print:border-black px-3 py-2.5 text-center font-bold whitespace-nowrap w-28">
+                      Class Room
+                    </th>
+                    <th className="border border-slate-600 print:border-black px-3 py-2.5 text-center font-bold whitespace-nowrap w-40">
+                      Branch
+                    </th>
+                    <th className="border border-slate-600 print:border-black px-4 py-2.5 text-center font-bold">
+                      Register Number
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredHalls.map((hall) =>
+                    hall.branches.map((branch, bIdx) => (
+                      <tr
+                        key={`${hall.roomNumber}-${branch.branchLabel}`}
+                        className="hover:bg-slate-800/40 print:hover:bg-transparent transition-colors"
+                      >
+                        {bIdx === 0 && (
+                          <td
+                            rowSpan={hall.branches.length}
+                            className="border border-slate-600 print:border-black px-3 py-2.5 text-center align-middle font-extrabold text-base text-white print:text-black bg-slate-900/60 print:bg-white whitespace-nowrap"
+                          >
+                            <div>{hall.roomNumber}</div>
+                            <div className="print:hidden text-[10px] font-normal text-slate-400 mt-0.5">
+                              {hall.totalCandidates} seats
+                            </div>
+                          </td>
                         )}
+                        <td className="border border-slate-600 print:border-black px-3 py-2 text-center align-middle font-bold text-primary-300 print:text-black whitespace-nowrap">
+                          {branch.branchLabel}
+                        </td>
+                        <td className="border border-slate-600 print:border-black px-4 py-2 text-center align-middle font-mono text-xs md:text-[13px] leading-relaxed text-slate-100 print:text-black font-semibold">
+                          {branch.registerRanges}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          /* Hall Cards View */
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredHalls.map((hall) => (
+              <div
+                key={hall.roomNumber}
+                className="card border-slate-800 bg-slate-900/90 shadow-2xl relative overflow-hidden flex flex-col justify-between hover:border-primary-500/50 transition-all duration-200"
+              >
+                <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-primary-500 to-indigo-500" />
+                <div>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="flex items-center gap-2">
+                      <div className="w-10 h-10 rounded-xl bg-primary-600/20 border border-primary-500/40 flex items-center justify-center text-primary-400 font-bold">
+                        <MapPin size={20} />
                       </div>
-                    )}
-
-                    {/* Departments & Subjects seated */}
-                    <div className="mt-3 space-y-2">
-                      {hall.departments && (
-                        <div>
-                          <span className="text-[11px] font-semibold text-slate-400">Departments:</span>
-                          <p className="text-xs text-slate-200 font-medium mt-0.5">{hall.departments}</p>
-                        </div>
-                      )}
-                      {hall.subjects && (
-                        <div>
-                          <span className="text-[11px] font-semibold text-slate-400 flex items-center gap-1">
-                            <BookOpen size={11} className="text-primary-400" /> Subjects:
-                          </span>
-                          <p className="text-xs text-primary-300 font-medium mt-0.5">{hall.subjects}</p>
-                        </div>
-                      )}
+                      <div>
+                        <h2 className="text-2xl font-black text-white">{hall.roomNumber}</h2>
+                        <p className="text-xs text-slate-400">
+                          {hall.building} • Floor {hall.floor}
+                        </p>
+                      </div>
                     </div>
+                    <span className="text-xs font-semibold px-2.5 py-1 bg-slate-800 rounded-lg text-slate-300 flex items-center gap-1.5">
+                      <Users size={12} className="text-primary-400" />
+                      {hall.totalCandidates} Seats
+                    </span>
                   </div>
 
-                  <div className="mt-5 pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
-                    <span>Entry: {hall.building}</span>
-                    <span className="text-emerald-400 font-medium">Seating Published</span>
+                  <div className="space-y-2 my-3">
+                    {hall.branches.map((b) => (
+                      <div
+                        key={b.branchLabel}
+                        className="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3"
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-bold text-primary-400">
+                            {b.branchLabel}
+                          </span>
+                          <span className="text-[11px] text-slate-500">{b.count} students</span>
+                        </div>
+                        <p className="text-xs font-mono text-slate-200 leading-relaxed">
+                          {b.registerRanges}
+                        </p>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              )
-            })}
+
+                <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Overall: {hall.rollRange}</span>
+                  <span className="text-emerald-400 font-medium">Seating Published</span>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
 
       {/* Footer Info */}
-      <footer className="mt-10 pt-4 border-t border-slate-900 text-center text-xs text-slate-600">
-        ExamSeatX Intelligent Hall Management System • Candidates must be seated 15 minutes before the exam commences.
+      <footer className="mt-10 pt-4 border-t border-slate-900 print:border-black/20 text-center text-xs text-slate-600 print:text-black">
+        ExamSeatX Intelligent Hall Management System • Candidates must be seated 15 minutes before the
+        exam commences.
       </footer>
     </div>
   )

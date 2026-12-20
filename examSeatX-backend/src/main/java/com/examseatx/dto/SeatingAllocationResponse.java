@@ -76,6 +76,9 @@ public class SeatingAllocationResponse {
         private String rollNumber;
         private String studentName;
         private String department;
+        private Integer semester;
+        private String branchCode;
+        private String examType;
         private String subjectCode;
         private String subjectName;
         private String roomNumber;
@@ -134,6 +137,15 @@ public class SeatingAllocationResponse {
 
         public String getDepartment() { return department; }
         public void setDepartment(String department) { this.department = department; }
+
+        public Integer getSemester() { return semester; }
+        public void setSemester(Integer semester) { this.semester = semester; }
+
+        public String getBranchCode() { return branchCode; }
+        public void setBranchCode(String branchCode) { this.branchCode = branchCode; }
+
+        public String getExamType() { return examType; }
+        public void setExamType(String examType) { this.examType = examType; }
 
         public String getSubjectCode() { return subjectCode; }
         public void setSubjectCode(String subjectCode) { this.subjectCode = subjectCode; }

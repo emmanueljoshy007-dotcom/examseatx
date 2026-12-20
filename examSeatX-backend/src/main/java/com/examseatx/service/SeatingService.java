@@ -153,7 +153,7 @@ public class SeatingService {
             String subjName = (sa.getStudent().getSubjectName() != null && !sa.getStudent().getSubjectName().isBlank())
                     ? sa.getStudent().getSubjectName()
                     : exam.getSubjectName();
-            assignmentDTOs.add(new SeatingAllocationResponse.SeatAssignmentDTO(
+            SeatingAllocationResponse.SeatAssignmentDTO dto = new SeatingAllocationResponse.SeatAssignmentDTO(
                     sa.getId(),
                     sa.getStudent().getRollNumber(),
                     sa.getStudent().getFullName(),
@@ -170,7 +170,11 @@ public class SeatingService {
                     sa.getCol(),
                     sa.getSeatLabel(),
                     sa.getQrCodeData()
-            ));
+            );
+            dto.setSemester(sa.getStudent().getSemester() != null ? sa.getStudent().getSemester() : exam.getSemester());
+            dto.setBranchCode(sa.getStudent().getBranchCode());
+            dto.setExamType(sa.getStudent().getExamType());
+            assignmentDTOs.add(dto);
         }
 
         return new SeatingAllocationResponse(
